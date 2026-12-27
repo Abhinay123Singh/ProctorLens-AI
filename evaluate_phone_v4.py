@@ -17,7 +17,6 @@ from pathlib import Path
 import cv2
 
 from phone_detection import PhoneDetector
-from phone_detection_phase5_backup import PhoneDetector as V3
 from phone_views import SIZES, hand_regions
 
 
@@ -72,6 +71,9 @@ def frames(path, index, stride):
 
 
 def evaluate(args, model, size):
+    # The archived detector is only needed for the optional paired evaluation.
+    from phone_detection_phase5_backup import PhoneDetector as V3
+
     # Read the exact same decoded pixels for both versions.
     weights = Path(__file__).with_name(f"yolo11{model}.pt")
     if not weights.is_file():
