@@ -17,7 +17,7 @@ class PhoneDetector:
     """One display-thread caller. Only the worker runs YOLO."""
 
     def __init__(self, variant="n", image_size=640, *, minimum=0.15,
-                 confirm=0.35, higher=768, prompt_retry=False):
+                 confirm=0.35, higher=768, prompt_retry=False, model_path=None):
         if variant not in ("n", "s"):
             raise ValueError("Expected n or s")
         if image_size not in SIZES or higher not in (*SIZES, None):
@@ -25,7 +25,8 @@ class PhoneDetector:
         if not 0 <= minimum <= confirm <= 1:
             raise ValueError("Expected 0 <= minimum <= confirm <= 1")
         self.model_name = f"yolo11{variant}"
-        path = Path(__file__).with_name(self.model_name + ".pt")
+        path = (Path(model_path) if model_path is not None
+                else Path(__file__).with_name(self.model_name + ".pt"))
         if not path.is_file():
             raise FileNotFoundError(path)
         self.model = YOLO(str(path))

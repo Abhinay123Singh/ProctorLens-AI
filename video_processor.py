@@ -1,4 +1,6 @@
 """Session-scoped WebRTC adapter for the shared monitoring pipeline."""
+import logging
+from pathlib import Path
 import time
 from threading import BoundedSemaphore, Event, Lock, Thread
 from uuid import uuid4
@@ -6,11 +8,21 @@ from uuid import uuid4
 import av
 import numpy as np
 
+import cloud_models
 from monitoring_pipeline import MonitoringPipeline
 
 
 # Bound model memory and CPU use across browser sessions on this process.
 _browser_capacity = BoundedSemaphore(1)
+logger = logging.getLogger(__name__)
+
+
+class TrialBusyError(RuntimeError):
+    """The process already has an active or initializing browser trial."""
+
+
+class MonitoringStartupError(RuntimeError):
+    """A startup stage that can safely be shown in the browser."""
 
 
 class ExamVideoProcessor:
@@ -20,13 +32,11 @@ class ExamVideoProcessor:
     Callbacks never access Streamlit or the authenticated workspace.
     """
 
-    def __init__(self, root, *, consent, minutes=3, cloud=False):
+    def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None):
         if consent is not True:
             raise PermissionError("Camera consent is required.")
         if not isinstance(minutes, int) or not 1 <= minutes <= 10:
             raise ValueError("Choose a synthetic examination of 1–10 minutes.")
-        if not _browser_capacity.acquire(blocking=False):
-            raise RuntimeError("A browser examination is already active. Try again when it ends.")
         self.lock = Lock()
         self.control_lock = Lock()
         self.ended = Event()
@@ -49,25 +59,48 @@ class ExamVideoProcessor:
         self.error = None
         self.end_reason = None
         self.last_frame = None
+        stage = "preparing model files" if cloud else "loading monitoring models"
+        if not _browser_capacity.acquire(blocking=False):
+            raise TrialBusyError("A browser examination is already active. Try again when it ends.")
         try:
             if cloud:
-                from cloud_models import ensure_models
-                ensure_models(root)
+                model_root = Path(cloud_models.model_cache().name if model_root is None else model_root).resolve()
+                cloud_models.ensure_models(model_root)
+                stage = "configuring the CPU runtime"
                 import cv2
+                import mediapipe
                 import torch
                 cv2.setNumThreads(2)
                 torch.set_num_threads(2)
-            self.pipeline = MonitoringPipeline(root, calibration_control="Calibrate", browser=True)
+                logger.info("Cloud runtime OpenCV=%s MediaPipe=%s NumPy=%s PyTorch=%s",
+                            cv2.__version__, mediapipe.__version__, np.__version__, torch.__version__)
+            stage = "loading monitoring models"
+            self.pipeline = MonitoringPipeline(root, calibration_control="Calibrate",
+                                               browser=True, model_root=model_root)
+            stage = "starting the monitoring watchdog"
             self.created = time.monotonic()
             self._publish(self.created)
             Thread(target=self._watch, daemon=True, name="browser-monitor-watchdog").start()
-        except BaseException:
+        except BaseException as error:
             try:
                 if hasattr(self, "pipeline"):
                     self.pipeline.close()
+            except Exception as cleanup_error:
+                logger.error("Browser startup cleanup failed (%s)", type(cleanup_error).__name__)
             finally:
                 _browser_capacity.release()
+            if isinstance(error, Exception):
+                # Preserve the failing stack. Native and network exception messages may
+                # include paths, proxy credentials or URLs with signed query strings.
+                safe_error = RuntimeError(type(error).__name__)
+                logger.exception("Browser monitoring initialization failed while %s", stage,
+                                 exc_info=(RuntimeError, safe_error, error.__traceback__))
+                if isinstance(error, cloud_models.ModelUnavailable):
+                    raise
+                raise MonitoringStartupError(f"Could not start monitoring while {stage}. Please retry.") from None
             raise
+        if cloud:
+            logger.info("Cloud monitoring ready: face and hand landmarkers and YOLO11n loaded")
 
     def _watch(self):
         # A stalled connection must release the session even if the UI disappears.

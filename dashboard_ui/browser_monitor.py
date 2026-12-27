@@ -131,7 +131,8 @@ def completion(status, transport):
 
 def render(*, cloud=False):
     from streamlit_webrtc import WebRtcMode, webrtc_streamer
-    from video_processor import ExamVideoProcessor
+    from cloud_models import ModelUnavailable
+    from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
 
     brand()
     st.header("Browser webcam trial")
@@ -161,18 +162,14 @@ def render(*, cloud=False):
         consent = st.checkbox("I consent to live webcam processing for this synthetic trial.")
         minutes = st.number_input("Examination duration (minutes)", min_value=1, max_value=10, value=3)
         if st.button("Start browser examination", type="primary", disabled=not consent):
-            from cloud_models import ModelUnavailable
             try:
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
                         ROOT, consent=consent, minutes=int(minutes), cloud=cloud)
                     st.session_state.browser_transport = BrowserTransport()
                     st.session_state.browser_rtc_config = config
-            except ModelUnavailable as error:
+            except (ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
                 st.error(str(error))
-                return
-            except Exception:
-                st.error("Could not start monitoring. Check the model files or wait for the active trial to finish, then retry.")
                 return
             st.rerun()
         return

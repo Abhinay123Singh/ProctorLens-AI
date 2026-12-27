@@ -29,7 +29,7 @@ The existing `dashboard.py` and its authenticated loopback configuration remain 
 
 The dedicated configuration binds the cloud app to `0.0.0.0` with CORS and XSRF protection enabled. The root configuration continues to bind the workstation to loopback. Community Cloud supports entry-point-specific configuration and dependencies. See the [file organization's documentation](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/file-organization) and [dependency documentation](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies).
 
-The cloud requirements pin the existing Streamlit-WebRTC, PyAV, MediaPipe, OpenCV and Ultralytics versions. Official Linux x86-64 CPython 3.12 CPU PyTorch and torchvision wheel URLs include SHA-256 digests; the CUDA runtime is unnecessary. An isolated uv cross-platform resolver resolved 82 packages for the Linux 3.12 target with source builds disabled. The local machine has no available WSL distribution, so actual Linux imports and Community Cloud runtime/resource usage remain to be validated.
+The cloud requirements pin Streamlit-WebRTC, PyAV, MediaPipe, OpenCV and Ultralytics to the versions exercised on the workstation. They also pin the workstation's FlatBuffers, sounddevice, Ultralytics Platform and Ultralytics THOP versions. The Linux x86-64 CPython 3.12 PyTorch and torchvision wheels come from the official CPU index and have SHA-256 pins. The requirements resolve for Linux with binary wheels. A Linux runtime check and a hosted camera trial still require a Linux or Community Cloud environment.
 
 Ultralytics publishes a [headless package variant](https://docs.ultralytics.com/quickstart) but the installed MediaPipe version declares `opencv-contrib-python` and normal Ultralytics declares `opencv-python`. A headless-only wheel substitution would leave declared dependencies unsatisfied; mixing headless and GUI distributions would still need the GUI libraries. The compatible pinned OpenCV pair and Debian `libgl1`, `libglib2.0-0`, PortAudio and X11 support packages preserve both imports. Browser processing uses no OpenCV window APIs.
 
@@ -37,7 +37,7 @@ The cloud entry point caps numerical library threads at two, limits OpenCV and P
 
 ## Model provisioning and licensing
 
-Cloud model preparation runs after consent, before camera startup. It consults a fixed manifest in `cloud_models.py`, checks the exact byte length and SHA-256 of cached files, and fetches missing files over HTTPS from the official release URLs. Temporary files are bounded, verified and atomically renamed. A failed download or integrity check returns a retryable UI error and releases the trial slot. Files ending in `.pt`, `.task` and `.part` are ignored by Git. All three downloads from the official URLs were independently verified against the existing workstation files.
+Cloud model preparation runs after consent, before camera startup. It downloads to a private, writable process cache and gives all three detectors explicit paths from that cache. The fixed manifest in `cloud_models.py` verifies size and SHA-256 before any detector loads a file. Temporary downloads are bounded and published atomically. If the GitHub asset fails, YOLO11n can use Ultralytics' pinned Hugging Face revision with the same size and hash checks. Asset status, runtime versions and detector readiness appear in the server logs. Failed startup releases the trial slot and logs the stage, exception type and traceback while omitting raw exception messages that might contain credentials. The browser displays a safe startup error or an active-trial message.
 
 | Asset | Upstream release | SHA-256 |
 | --- | --- | --- |
@@ -67,6 +67,16 @@ PL_WEBRTC_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"},{"urls":"turns
 Explicit configuration takes precedence. The ICE list is delivered to browsers, so use only temporary, appropriately scoped TURN credentials, never a provider API token in the ICE list. Rotate them before expiration. The cloud default is public STUN; it does not guarantee remote connectivity. Loopback defaults to an empty list. No `PL_LOCAL`, `PL_BROWSER`, database credentials, or institutional secrets are required by the dedicated cloud entry point.
 
 ## Verification and local smoke commands
+
+For a cold-cache check from the repository root in a fresh Linux x86-64 Python 3.12 environment with the system packages in `packages.txt` installed:
+
+```bash
+python -m pip install -r cloud/requirements.txt
+python -m pip check
+python -B -m cloud.smoke
+```
+
+The smoke command fetches and validates all three models, runs the browser pipeline on a generated frame with CPU inference, and finalizes a synthetic report in memory.
 
 ```powershell
 .\venv\Scripts\python.exe -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics test_browser_webcam test_phase14b

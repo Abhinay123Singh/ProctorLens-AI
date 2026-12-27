@@ -1,6 +1,8 @@
 """Provision only the pinned upstream model artifacts for the synthetic cloud app."""
 import hashlib
+import logging
 import os
+from functools import cache
 from pathlib import Path
 import tempfile
 import time
@@ -22,50 +24,87 @@ MODELS = {
         5613764, "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1",
     ),
 }
+MIRRORS = {
+    "yolo11n.pt": (
+        "https://huggingface.co/Ultralytics/YOLO11/resolve/"
+        "8b8ac7d1fae7468f85dbf89670dd66f41f485aab/yolo11n.pt",
+    ),
+}
+logger = logging.getLogger(__name__)
+
+
+def configure_runtime():
+    """Cap native threads and disable Ultralytics network checks before imports."""
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[name] = "2"
+    os.environ["YOLO_AUTOINSTALL"] = "False"
+    os.environ["YOLO_OFFLINE"] = "True"
 
 
 class ModelUnavailable(RuntimeError):
     """A safe, retryable model provisioning error."""
 
 
+@cache
+def model_cache():
+    """Keep a private writable cache for the lifetime of the cloud process."""
+    return tempfile.TemporaryDirectory(prefix="proctorlens-models-")
+
+
+def _download(path, url, size, checksum):
+    digest = hashlib.sha256()
+    received = 0
+    deadline = time.monotonic() + 60
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as output:
+        temporary = Path(output.name)
+    try:
+        request = Request(url, headers={"User-Agent": "ProctorLens-model-provisioning"})
+        with urlopen(request, timeout=15) as response, temporary.open("wb") as output:
+            while chunk := response.read(65536):
+                received += len(chunk)
+                if received > size or time.monotonic() > deadline:
+                    raise ModelUnavailable("Model download exceeded its size or time limit")
+                digest.update(chunk)
+                output.write(chunk)
+        if received != size or digest.hexdigest() != checksum:
+            raise ModelUnavailable("Downloaded model failed integrity verification")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def ensure_models(root):
     """Validate cached files, download missing ones atomically, and fail closed."""
     for relative, (url, size, checksum) in MODELS.items():
         path = Path(root) / relative
-        temporary = None
         try:
             if path.exists():
                 with path.open("rb") as existing:
                     valid = path.stat().st_size == size and hashlib.file_digest(
                         existing, "sha256").hexdigest() == checksum
                 if not valid:
+                    logger.error("Cloud model %s failed cache integrity verification", relative)
                     raise ModelUnavailable(f"Model integrity check failed for {relative}. "
                                            "Restore the pinned model before retrying.")
+                logger.info("Cloud model %s verified from cache", relative)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            digest = hashlib.sha256()
-            received = 0
-            deadline = time.monotonic() + 60
-            with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as output:
-                temporary = Path(output.name)
-                request = Request(url, headers={"User-Agent": "ProctorLens-model-provisioning"})
-                with urlopen(request, timeout=15) as response:
-                    while chunk := response.read(65536):
-                        received += len(chunk)
-                        if received > size or time.monotonic() > deadline:
-                            raise ModelUnavailable(f"Model download exceeded its size or time limit: {relative}")
-                        digest.update(chunk)
-                        output.write(chunk)
-            if received != size or digest.hexdigest() != checksum:
-                raise ModelUnavailable(f"Downloaded model failed integrity verification: {relative}")
-            os.replace(temporary, path)
+            sources = (url, *MIRRORS.get(relative, ()))
+            for index, source in enumerate(sources, start=1):
+                try:
+                    _download(path, source, size, checksum)
+                except (OSError, ValueError, ModelUnavailable) as error:
+                    logger.warning("Cloud model %s source %d failed (%s, HTTP status %s)",
+                                   relative, index, type(error).__name__, getattr(error, "code", None))
+                    if index == len(sources):
+                        raise ModelUnavailable(f"Model {relative} is unavailable. Retry model preparation.") from error
+                else:
+                    logger.info("Cloud model %s downloaded and verified from source %d", relative, index)
+                    break
         except ModelUnavailable:
             raise
         except (OSError, ValueError) as error:
             raise ModelUnavailable(f"Model {relative} is unavailable. Check network and storage, then retry.") from error
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

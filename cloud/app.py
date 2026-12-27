@@ -1,23 +1,25 @@
 """Deployment entry point dedicated to the synthetic browser trial."""
-import os
+import logging
 from pathlib import Path
 import sys
-
-# Set resource limits before importing any numerical or model libraries.
-for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-    os.environ[variable] = "2"
-os.environ["YOLO_AUTOINSTALL"] = "False"
-os.environ["YOLO_OFFLINE"] = "True"
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from cloud_models import configure_runtime
+
+configure_runtime()
+
 import streamlit as st
+from streamlit.logger import get_logger
 from dashboard_ui import browser_monitor
 from dashboard_ui.theme import style
 from release_source import REPOSITORY, release_requires_revision, source_revision
 
+
+for logger_name in ("cloud_models", "video_processor"):
+    get_logger(logger_name).setLevel(logging.INFO)
 
 st.set_page_config(page_title="ProctorLens AI · Synthetic browser trial",
                    page_icon=str(ROOT / "assets" / "logo.svg"), layout="wide")

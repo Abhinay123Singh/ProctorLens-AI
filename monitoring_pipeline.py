@@ -13,7 +13,7 @@ class MonitoringPipeline:
     Callers serialize access. Camera acquisition and UI remain outside this class.
     """
 
-    def __init__(self, root, *, calibration_control="C", browser=False):
+    def __init__(self, root, *, calibration_control="C", browser=False, model_root=None):
         import cv2
         import numpy as np
         import mediapipe as mp
@@ -34,8 +34,11 @@ class MonitoringPipeline:
         self.summary = None
         self.analytics = None
         try:
+            assets = root if model_root is None else model_root
+            delegate = None if model_root is None else BaseOptions.Delegate.CPU
             options = vision.FaceLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=str(root / "models" / "face_landmarker.task")),
+                base_options=BaseOptions(model_asset_path=str(assets / "models" / "face_landmarker.task"),
+                                         delegate=delegate),
                 running_mode=vision.RunningMode.VIDEO,
                 num_faces=2,
             )
@@ -46,11 +49,15 @@ class MonitoringPipeline:
             self.exam_monitor = ExamMonitor()
             self.calibration = PersonalCalibration(self.head_pose, self.gaze_detector,
                                                    control=calibration_control)
-            self.tracker = HandTracker()
+            hand_options = {} if model_root is None else {
+                "model_path": assets / "models" / "hand_landmarker.task", "delegate": delegate,
+            }
+            self.tracker = HandTracker(**hand_options)
             self.resources.callback(self.tracker.close)
             self.analyzer = GestureAnalyzer()
+            phone_options = {} if model_root is None else {"model_path": assets / "yolo11n.pt"}
             self.phone_detector = PhoneDetector("n", 416, higher=640,
-                                                prompt_retry=browser)
+                                                prompt_retry=browser, **phone_options)
             self.phone_cleanup = self.resources.enter_context(ExitStack())
             self.phone_cleanup.callback(self.phone_detector.close)
         except BaseException:

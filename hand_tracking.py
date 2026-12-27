@@ -10,10 +10,10 @@ from mediapipe.tasks.python import vision
 
 class HandTracker:
 
-    def __init__(self):
+    def __init__(self, *, model_path=None, delegate=None):
 
         # Load hand tracking model
-        model_path = (
+        model_path = model_path if model_path is not None else (
             Path(__file__).parent
             / "models"
             / "hand_landmarker.task"
@@ -21,7 +21,8 @@ class HandTracker:
 
         options = vision.HandLandmarkerOptions(
             base_options=python.BaseOptions(
-                model_asset_path=str(model_path)
+                model_asset_path=str(model_path),
+                delegate=delegate,
             ),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=2,

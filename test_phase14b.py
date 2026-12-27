@@ -113,6 +113,18 @@ class ProvisioningTests(unittest.TestCase):
         download.assert_not_called()
         self.assertEqual(path.read_bytes(), b"unverified")
 
+    def test_mirror_is_verified_after_primary_download_fails(self):
+        mirror = "https://mirror.example.invalid/model"
+        with patch.dict(cloud_models.MIRRORS, {"models/test.task": (mirror,)}), \
+                patch("cloud_models.urlopen", side_effect=[
+                    OSError("proxy-secret"), io.BytesIO(self.payload),
+                ]) as download, self.assertLogs("cloud_models") as logs:
+            cloud_models.ensure_models(self.root)
+        self.assertEqual(download.call_args.args[0].full_url, mirror)
+        self.assertEqual((self.root / "models/test.task").read_bytes(), self.payload)
+        self.assertFalse(list(self.root.rglob("*.part")))
+        self.assertNotIn("proxy-secret", "\n".join(logs.output))
+
 
 class CloudConfigurationTests(unittest.TestCase):
     def test_loopback_cloud_and_explicit_ice(self):
@@ -144,6 +156,26 @@ class CloudConfigurationTests(unittest.TestCase):
         self.assertIn("Browser webcam trial", [header.value for header in app.header])
         self.assertTrue(any(button.label == "Start browser examination" and button.disabled
                             for button in app.button))
+
+    def test_cloud_start_provisioning_failure_is_safe_and_can_retry(self):
+        from streamlit.testing.v1 import AppTest
+        from dashboard_ui.theme import ROOT
+
+        with patch.dict(os.environ, PL_WEBRTC_ICE_SERVERS="[]"), \
+                patch("cloud_models.ensure_models", side_effect=OSError("proxy-secret")) as prepare, \
+                self.assertLogs("video_processor", level="ERROR") as logs:
+            app = AppTest.from_file(str(ROOT / "cloud/app.py"), default_timeout=30).run()
+            app.checkbox[0].check().run()
+            for _ in range(2):
+                app.button[0].click().run()
+                self.assertFalse(app.exception)
+                self.assertIn("preparing model files", app.error[0].value)
+                self.assertNotIn("proxy-secret", app.error[0].value)
+        self.assertEqual(prepare.call_count, 2)
+        trace = "\n".join(logs.output)
+        self.assertIn("Traceback", trace)
+        self.assertIn("OSError", trace)
+        self.assertNotIn("proxy-secret", trace)
 
 
 if __name__ == "__main__":

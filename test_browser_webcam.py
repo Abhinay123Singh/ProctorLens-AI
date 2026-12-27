@@ -17,7 +17,7 @@ import numpy as np
 
 from dashboard_ui import browser_monitor
 from phone_detection import PhoneDetector
-from video_processor import ExamVideoProcessor
+from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
 
 
 class BrowserWebcamTests(unittest.TestCase):
@@ -61,12 +61,31 @@ class BrowserWebcamTests(unittest.TestCase):
             ExamVideoProcessor(self.root, consent=False)
         self.face.close.assert_not_called()
         first = self.processor()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(TrialBusyError):
             ExamVideoProcessor(self.root, consent=True)
         first.stop()
         self.face.close.assert_called_once()
         self.hands.close.assert_called_once()
         self.assertIsNone(first.status()["summary"])
+
+    def test_partial_model_initialization_closes_detectors_and_releases_capacity(self):
+        with patch("phone_detection.PhoneDetector", side_effect=RuntimeError("synthetic load failure")), \
+                self.assertLogs("video_processor", level="ERROR"):
+            with self.assertRaisesRegex(MonitoringStartupError, "loading monitoring models"):
+                self.processor()
+        self.face.close.assert_called_once()
+        self.hands.close.assert_called_once()
+        second = self.processor()
+        self.assertFalse(second.status()["ended"])
+
+    def test_watchdog_start_failure_closes_pipeline_and_releases_capacity(self):
+        with patch("video_processor.Thread.start", side_effect=RuntimeError("synthetic thread failure")), \
+                self.assertLogs("video_processor", level="ERROR"):
+            with self.assertRaisesRegex(MonitoringStartupError, "starting the monitoring watchdog"):
+                self.processor()
+        self.face.close.assert_called_once()
+        self.hands.close.assert_called_once()
+        self.assertFalse(self.processor().status()["ended"])
 
     def test_full_frame_pipeline_and_analytics(self):
         processor = self.processor()
