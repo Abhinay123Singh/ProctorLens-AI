@@ -13,6 +13,7 @@ import cloud_models
 from dashboard_ui import browser_monitor
 from phone_detection import PhoneDetector
 from test_phone_v4 import prediction
+from video_processor import _startup_error_detail
 
 
 class PhoneRetryTests(unittest.TestCase):
@@ -127,6 +128,21 @@ class ProvisioningTests(unittest.TestCase):
 
 
 class CloudConfigurationTests(unittest.TestCase):
+    def test_linux_loader_diagnostics_keep_identifiers_and_omit_private_paths(self):
+        private = "/private-user/token-123"
+        examples = {
+            f"{private}/libGLESv2.so.2: cannot open shared object file: No such file or directory":
+                "OSError: libGLESv2.so.2: cannot open shared object file: No such file or directory",
+            f"{private}/libstdc++.so.6: version `GLIBCXX_3.4.30' not found (required by {private}/runtime.so)":
+                "OSError: version 'GLIBCXX_3.4.30' not found",
+            f"{private}/runtime.so: undefined symbol: EGL_test_symbol, version GLIBC_2.34":
+                "OSError: undefined symbol: EGL_test_symbol, version GLIBC_2.34",
+            f"Network unreachable at https://example.invalid/{private}": "OSError",
+        }
+        for raw, expected in examples.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(_startup_error_detail(OSError(raw)), expected)
+
     def test_loopback_cloud_and_explicit_ice(self):
         with patch.object(browser_monitor, "setting", return_value=None):
             self.assertEqual(browser_monitor.rtc_configuration(), {"iceServers": []})

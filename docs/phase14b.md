@@ -29,7 +29,7 @@ The existing `dashboard.py` and its authenticated loopback configuration remain 
 
 The dedicated configuration binds the cloud app to `0.0.0.0` with CORS and XSRF protection enabled. The root configuration continues to bind the workstation to loopback. Community Cloud supports entry-point-specific configuration and dependencies. See the [file organization's documentation](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/file-organization) and [dependency documentation](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies).
 
-The cloud requirements pin Streamlit-WebRTC, PyAV, MediaPipe, OpenCV and Ultralytics to the versions exercised on the workstation. They also pin the workstation's FlatBuffers, sounddevice, Ultralytics Platform and Ultralytics THOP versions. The Linux x86-64 CPython 3.12 PyTorch and torchvision wheels come from the official CPU index and have SHA-256 pins. The requirements resolve for Linux with binary wheels. A Linux runtime check and a hosted camera trial still require a Linux or Community Cloud environment.
+The cloud requirements pin Streamlit-WebRTC, PyAV, MediaPipe, OpenCV and Ultralytics to the versions exercised on the workstation. They also pin the workstation's FlatBuffers, sounddevice, Ultralytics Platform and Ultralytics THOP versions. The Linux x86-64 CPython 3.12 PyTorch and torchvision wheels come from the official CPU index and have SHA-256 pins. The binary requirements and CPU smoke test passed on Debian 11.11 x86-64 with Python 3.12.16. A hosted camera trial still requires Community Cloud verification.
 
 Ultralytics publishes a [headless package variant](https://docs.ultralytics.com/quickstart) but the installed MediaPipe version declares `opencv-contrib-python` and normal Ultralytics declares `opencv-python`. A headless-only wheel substitution would leave declared dependencies unsatisfied; mixing headless and GUI distributions would still need the GUI libraries. The compatible pinned OpenCV pair and Debian `libgl1`, `libglib2.0-0`, PortAudio and X11 support packages preserve both imports. Browser processing uses no OpenCV window APIs.
 
@@ -77,6 +77,15 @@ python -B -m cloud.smoke
 ```
 
 The smoke command fetches and validates all three models, runs the browser pipeline on a generated frame with CPU inference, and finalizes a synthetic report in memory.
+
+MediaPipe 1.4.0's Linux wheel links against EGL and OpenGL ES even when the landmarker uses the CPU delegate. Before installing the fix, face landmarker creation failed with `libEGL.so.1: cannot open shared object file: No such file or directory`, and `ldd` also reported `libGLESv2.so.2` missing. Debian's `libegl1` and `libgles2` supplied both libraries. After installing them, `ldd -r` reported no missing libraries or unresolved symbols and the cold-cache CPU smoke test passed. When diagnosing another native startup error, run this on the target Linux environment from the same Python environment as the app:
+
+```bash
+mp_lib="$(python -c 'from importlib.metadata import distribution; print(distribution("mediapipe").locate_file("mediapipe/tasks/c/libmediapipe.so"))')"
+ldd -r "$mp_lib"
+```
+
+The server traceback preserves missing library names, ABI versions and undefined symbols when the Linux loader reports them. Application errors shown in the browser remain generic.
 
 ```powershell
 .\venv\Scripts\python.exe -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics test_browser_webcam test_phase14b

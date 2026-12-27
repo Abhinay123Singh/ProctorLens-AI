@@ -1,6 +1,7 @@
 """Session-scoped WebRTC adapter for the shared monitoring pipeline."""
 import logging
 from pathlib import Path
+import re
 import time
 from threading import BoundedSemaphore, Event, Lock, Thread
 from uuid import uuid4
@@ -23,6 +24,38 @@ class TrialBusyError(RuntimeError):
 
 class MonitoringStartupError(RuntimeError):
     """A startup stage that can safely be shown in the browser."""
+
+
+def _startup_error_detail(error):
+    """Keep Linux loader identifiers while omitting paths and arbitrary text."""
+    error_type = type(error).__name__
+    if not isinstance(error, OSError):
+        return error_type
+    message = str(error)
+    missing = re.fullmatch(
+        r"(?:[^\r\n:]*/)?([A-Za-z0-9_+.-]{1,100}\.so(?:\.\d+)*): "
+        r"cannot open shared object file: (No such file or directory|Permission denied)",
+        message,
+    )
+    if missing:
+        library, reason = missing.groups()
+        return f"{error_type}: {library}: cannot open shared object file: {reason}"
+    version = re.fullmatch(
+        r"[^\r\n:]+: version [`']((?:GLIBCXX|GLIBC|CXXABI|GCC)_[0-9.]{1,30})' "
+        r"not found(?: \(required by [^\r\n]+\))?",
+        message,
+    )
+    if version:
+        return f"{error_type}: version '{version[1]}' not found"
+    symbol = re.fullmatch(
+        r"[^\r\n:]+: undefined symbol: ([A-Za-z0-9_.$@]{1,256})"
+        r"(?:, version ((?:GLIBCXX|GLIBC|CXXABI|GCC)_[0-9.]{1,30}))?",
+        message,
+    )
+    if symbol:
+        suffix = f", version {symbol[2]}" if symbol[2] else ""
+        return f"{error_type}: undefined symbol: {symbol[1]}{suffix}"
+    return error_type
 
 
 class ExamVideoProcessor:
@@ -90,9 +123,8 @@ class ExamVideoProcessor:
             finally:
                 _browser_capacity.release()
             if isinstance(error, Exception):
-                # Preserve the failing stack. Native and network exception messages may
-                # include paths, proxy credentials or URLs with signed query strings.
-                safe_error = RuntimeError(type(error).__name__)
+                # Preserve the failing stack with an allowlisted loader diagnosis.
+                safe_error = RuntimeError(_startup_error_detail(error) if cloud else type(error).__name__)
                 logger.exception("Browser monitoring initialization failed while %s", stage,
                                  exc_info=(RuntimeError, safe_error, error.__traceback__))
                 if isinstance(error, cloud_models.ModelUnavailable):
