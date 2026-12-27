@@ -12,6 +12,15 @@ Use `cloud/app.py` for public deployments. The institutional dashboard is a sepa
 
 See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies), [app deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), and [secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
 
+## Restricted institutional deployment
+
+1. Provision a private MySQL 8.4 schema and follow [database operations](database-operations.md) to migrate, bootstrap or import, and verify the restricted web identity. Keep each institution in a different deployment and schema. Use a supported provider TLS chain, verify the database hostname, and allow network access only from authorized application and operator networks.
+2. Create a separate restricted Streamlit Community Cloud app in the same repository. Select `feature/fullstack-cloud-deployment`, `institution/app.py`, and Python 3.12. Restrict platform sharing to authorized testers and confirm that CORS and XSRF remain enabled. Keep the existing `cloud/app.py` demo deployment unchanged. [Multiple app configuration](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/file-organization#multiple-apps-in-one-repository)
+3. Set the institutional database settings from `.env.example` in the private app's secrets. Set `PL_INSTITUTION_ENABLED="1"` after TLS and schema checks, and supply the exact published SHA in `PL_SOURCE_REVISION` if the deployment uses an archive. Use distinct TURN secrets for the institutional deployment if needed. The public demo requires none of the database settings.
+4. Use `/_stcore/health` to verify the process. Use Settings after administrator sign-in to verify the database and existing schema. Run the complete role and camera workflow from a second authorized browser, then restart and confirm that reports and reviews persist. Complete physical-device and dependency acceptance before public availability.
+
+If required by access or networking constraints, deploy `Dockerfile.institution` to a private Docker host or private Space. Keep host sharing restricted and provide HTTPS at the ingress. Pass the database credentials and CA from host secrets. A local build uses `docker build -f Dockerfile.institution -t proctorlens-institution .`. Run on port 7860 and provide the exact published `PL_SOURCE_REVISION`. The existing root Dockerfile continues to launch the synthetic demo. [Backup and rollback](database-operations.md#backups-and-recovery)
+
 ## Linux and Windows smoke checks
 
 Use a fresh CPython 3.12 environment on Debian x86-64. From the repository root:

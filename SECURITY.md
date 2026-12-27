@@ -1,6 +1,6 @@
 # Security policy
 
-Use the public demo for synthetic trials. Keep institutional accounts, MySQL, evidence, exported reports and backups on a trusted workstation or a private administrative network. Do not port-forward the institutional dashboard.
+Use the public demo for synthetic trials. Keep the desktop institutional dashboard on loopback. Use a separate restricted deployment and private database for browser-based institutional access. Keep institutional exports, evidence and backups in approved private storage.
 
 ## Report a vulnerability
 
@@ -11,8 +11,9 @@ Rotate any exposed credentials at their provider. Review deployment and reposito
 ## Deployment boundaries
 
 - Keep Streamlit CORS and XSRF protection enabled. Terminate public TLS at the hosting platform or a trusted reverse proxy.
-- Keep the institutional interface on loopback. Review permissions with synthetic administrator, examiner and candidate accounts before institutional rollout.
+- Keep institutional hosting restricted while testing with synthetic administrator, examiner and candidate accounts. Assign separate database identities and schemas to each institution. Keep evidence capture disabled in the hosted app.
 - Keep MySQL private and provision only the table privileges the mirror needs. Use PyMySQL 1.2.4 or newer for verified TLS to a private remote MySQL server. Set `PL_DB_SSL_CA` and use a hostname that matches the certificate.
 - Use platform secrets or the process environment for credentials. Use short-lived TURN credentials in browser ICE configuration and keep the provider API token server-side.
 - Download only the pinned model artifacts. Revalidate the source and SHA-256 before changing model pins or mirrors.
 - Review dependency and secret-scan results before publishing. Establish retention, deletion, backups and access procedures locally before using real candidate records.
+- The strict audit remains blocking on Pillow 13.0.0 when a fixed distribution is unavailable. The hosted camera path uses PyAV and does not accept image uploads or call Pillow ImageMath. Review the fixed package and rerun the audit before unrestricted institutional deployment. [Pillow advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)

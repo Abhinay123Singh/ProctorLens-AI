@@ -1,4 +1,4 @@
-﻿# System architecture
+# System architecture
 
 The local workstation starts at [`dashboard.py`](../dashboard.py). The dashboard serves one institution per workspace. Mode selection occurs before workspace data loads. The authenticated path requires local mode, a loopback bind, and a matching local browser origin. The demo builds synthetic sessions in memory.
 
@@ -91,3 +91,65 @@ flowchart LR
 ```
 
 Cloud hosting can serve the synthetic demo. Phase 14A additionally implements the opt-in browser-camera trial on the shared computer vision pipeline. Its synthetic JSON is returned to the current Streamlit session in memory. Authenticated remote examination workflows and hosted validation are future work. See [Phase 14A](phase14a.md).
+
+## Hosted institutional architecture
+
+```mermaid
+flowchart LR
+    Public[Public visitor] --> Demo[cloud/app.py]
+    User[Institutional user] --> Portal[institution/app.py]
+    Operator[Local operator] --> Local[dashboard.py on loopback]
+    Demo --> Browser[WebRTC video-only adapter]
+    Portal --> Browser
+    Local --> Desktop[Local OpenCV camera]
+    Browser --> AI[Shared MediaPipe and YOLO11n pipeline]
+    Desktop --> AI
+    Portal --> Access[Argon2id and role checks]
+    Access --> SQL[(Dedicated TLS MySQL schema)]
+    Local --> SQLite[(Local SQLite and reports)]
+    AI --> Results[Server-generated summary]
+    Results --> SQL
+    Results --> DemoJSON[Synthetic browser-session JSON]
+    Results --> SQLite
+```
+
+`cloud/app.py` runs without institutional credentials or report storage. `institution/app.py` requires an explicit enable flag and verified database TLS. Each institution has its own application deployment, schema, and database identity. Do not attach multiple institutions to one schema or reuse the synthetic demo's hosting settings. The local dashboard continues using private filesystem reports and SQLite. Its optional MySQL mirror retains its own configuration and schema.
+
+```mermaid
+flowchart TD
+    SignIn[Institution sign-in] --> Role{Server-side role}
+    Role --> Admin[Administrator manages institution, staff and roster]
+    Admin --> Examiner[Examiner receives candidate roster]
+    Role --> Examiner
+    Examiner --> Exam[Schedule and assign examination]
+    Role --> Candidate[Candidate opens own assignment]
+    Exam --> Candidate
+    Candidate --> Consent[Consent and first camera frame]
+    Consent --> Monitor[Calibration and AI observations]
+    Monitor --> Complete[Server finalizes report once]
+    Complete --> Review[Assigned examiner reviews and exports]
+    Complete --> Admin
+```
+
+```mermaid
+erDiagram
+    INSTITUTION ||--o{ ACCOUNTS : owns
+    INSTITUTION ||--o{ SCHEDULE : owns
+    ACCOUNTS ||--o{ TICKETS : authenticates
+    ACCOUNTS o|--o| CANDIDATES : identifies
+    ACCOUNTS o|--o{ ROSTER : manages
+    CANDIDATES ||--o| ROSTER : joins
+    ACCOUNTS ||--o{ SCHEDULE : examines
+    SCHEDULE ||--o{ ASSIGNMENTS : includes
+    ROSTER ||--o{ ASSIGNMENTS : receives
+    ASSIGNMENTS ||--o| RUNS : admits
+    EXAMS ||--o| RUNS : snapshots
+    RUNS ||--o| BROWSER_REPORTS : finalizes
+    BROWSER_REPORTS ||--o{ REVIEWS : receives
+```
+
+The schema stores role accounts, short-lived hashed tickets, assignments, durable reports, review decisions and a separate administrative audit history. The report JSON column contains normalized review inputs, calibration, observation timing and monitoring metrics. The unique assignment and session keys, a locked write transaction, and a server-generated finalization grant prevent concurrent admission and report replacement. UTC dates govern eligibility. Filesystem evidence stays local.
+
+### Browser and AI lifecycle
+
+The shared browser adapter processes bounded video-only input and drops queued outdated frames. MediaPipe handles face and hand landmarks. The existing head, gaze and gesture logic and YOLO11n handle contextual observations. Calibration pauses the exam clock. The watchdog bounds negotiation and stops stalled media. One run per process can hold model resources, and transactional admission also protects assignments across processes. Human reviewers decide how to interpret the observations.

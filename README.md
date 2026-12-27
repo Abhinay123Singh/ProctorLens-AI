@@ -7,7 +7,7 @@ license: agpl-3.0
 
 # ProctorLens AI
 
-**Local computer vision for examination monitoring and human review.**
+**Browser and desktop examination monitoring with human review.**
 
 ![Cloud Python](https://img.shields.io/badge/Cloud%20Python-3.12-3776AB)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B)
@@ -22,7 +22,7 @@ license: agpl-3.0
 
 ## Overview
 
-An examiner reviewing a recorded exam needs to know when a signal appeared, how long it lasted, and whether camera conditions made it unreliable. ProctorLens AI runs a host webcam monitor and turns its observations into a session timeline. An examiner can inspect the timing, model confidence, and any consented evidence, then record a review decision.
+ProctorLens AI analyzes consented webcam input and turns observations into a session timeline. An examiner can inspect timing, model confidence, camera conditions and any authorized local evidence, then record a review decision. Institutions can run the desktop workspace or a restricted browser deployment with persistent MySQL. The [synthetic demo](https://proctorlens-ai.streamlit.app/) runs separately.
 
 | Implemented capability | What it supports |
 | --- | --- |
@@ -31,6 +31,7 @@ An examiner reviewing a recorded exam needs to know when a signal appeared, how 
 | Session timing and evidence | The countdown pauses during calibration. Session reports distinguish planned, active, paused, and elapsed time. Evidence capture is optional. |
 | Human review and reporting | Timeline episodes, Pending and Reviewed views, timestamped decisions and remarks, and PDF, XLSX, CSV, and JSON downloads. |
 | Synthetic demo | Explore in-memory sample reports in the dashboard or run a separate consented browser-camera trial. |
+| Institutional browser examinations | Candidates start their own scheduled assignments in the browser. Scoped reviewers see server-finalized reports, calibration and monitoring metrics in the institutional database. |
 
 ### Technology stack
 
@@ -45,6 +46,8 @@ An examiner reviewing a recorded exam needs to know when a signal appeared, how 
 | unittest and Streamlit AppTest | Logic, integration, and dashboard regression checks |
 
 ## Architecture
+
+The [architecture reference](docs/architecture.md#hosted-institutional-architecture) includes the institutional system, role workflow and database relationship diagrams. See the [AI pipeline](docs/ai-pipeline.md) for how camera frames become review episodes.
 
 ```mermaid
 flowchart LR
@@ -201,6 +204,7 @@ See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](d
 | Browser webcam trial | Phase 14A accepts browser video via WebRTC in an explicitly enabled synthetic workspace. See [Phase 14A](docs/phase14a.md). |
 | Community Cloud synthetic browser trial | Phase 14B adds `cloud/app.py`, Linux CPU dependencies, pinned upstream model provisioning and TURN configuration. See [cloud deployment readiness](docs/phase14b.md) for setup, verification and remaining deployment requirements. |
 | Hugging Face Docker fallback | Non-root Linux Python 3.12 image for the same synthetic entry point, with a health check on port 7860. See the [deployment runbook](docs/deployment.md). |
+| Restricted institutional browser workspace | Separate `institution/app.py` entry point with TLS MySQL, console administrator bootstrap, browser monitoring and role-scoped reports. Use Community Cloud with restricted sharing or `Dockerfile.institution` on a private host. [Deployment and migration](docs/deployment.md#restricted-institutional-deployment) |
 | Remote candidate monitoring | Requires authenticated browser session binding, durable storage, model provisioning, and hosted transport validation before use with institutional accounts. |
 
 The next engineering priorities are hosted validation of the synthetic browser trial, authenticated remote examination design, a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for evidence.

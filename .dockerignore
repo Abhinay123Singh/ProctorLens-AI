@@ -15,6 +15,7 @@
 !services/__init__.py
 !services/data_service.py
 !services/evidence_service.py
+!services/institution_db.py
 !services/portal.py
 !services/registry.py
 !services/report_time.py

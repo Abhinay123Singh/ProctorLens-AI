@@ -1,0 +1,24 @@
+# Institutional database operations
+
+Use a dedicated MySQL 8.4 schema owned by the institution. Local SQLite and the optional legacy MySQL mirror remain supported for workstation use. Use the MySQL host name listed in the TLS certificate, a provider CA if needed, and an account with privileges scoped to this schema only. Require secure transport at the database. Rotate credentials through the provider and the deployment secret store.
+
+## Prepare and bootstrap
+
+1. Create an empty schema and the migration identity with `CREATE`, `ALTER`, `INDEX`, `REFERENCES`, and the schema data privileges. Keep the schema name distinct from the optional desktop mirror.
+2. Add a separate web identity with `SELECT`, `INSERT`, `UPDATE` and `DELETE` on this schema. Limit network ingress to the authorized application and operator. Verify the web identity cannot connect to the other institutional databases.
+3. Set `PL_INSTITUTION_DB_*` in a private operator process as listed in `.env.example`. Use the migration identity to run `python -m institution.admin migrate`. Run `python -m institution.admin bootstrap` once for a new institution. The operator enters a password on a private terminal. For an existing SQLite institution, use the import below instead of bootstrap.
+4. Run `python -m institution.admin health` as the web identity before enabling sign-in. The check validates the TLS channel, schema version, and institution row. The HTTP health check covers the Streamlit process.
+
+## Move an existing SQLite workspace
+
+Stop local writers, then take an encrypted, verified backup of the database, reports and original evidence. Restore the backup to a private staging directory first. Keep the original workspace and optional MySQL mirror intact. Check the institution's permission to move these records before transferring a staging copy.
+
+With credentials for a newly migrated empty MySQL schema, run `python -m institution.admin import-legacy <private-staging-workspace>`. The source SQLite connection is read-only. The import copies accounts and password hashes, roster, schedules, assignments, runs and linked review decisions. It imports reports from completed, verified runs and omits evidence references and private mirror metadata. Users sign in again because existing tickets and login attempt state stay local. Operator imports require clean foreign keys and a readable report for every completed linked run. A failure rolls back the destination transaction. Unlinked legacy reports, images and reviews remain in the source backup. Compare counts and sample permissions before cutover.
+
+## Backups and recovery
+
+Enable provider-managed encrypted backups and point-in-time recovery with institution-approved retention. Where supported, use a schema-scoped backup identity and `mysqldump --single-transaction --no-tablespaces --ssl-mode=VERIFY_IDENTITY --ssl-ca=<provider-ca> -h <database-host> -u <backup-user> -p <schema>` via the provider's private backup tooling. Use an encrypted destination outside the repository. The command prompts for credentials. Confirm all tables are InnoDB and arrange to avoid schema changes during a logical backup.
+
+Restore into a new restricted schema with matching constraints and indexes. Use `institution.admin health` and test Admin, Examiner and Candidate access, report counts, and scope with approved test records. Revoke restored tickets (`DELETE FROM tickets`) before allowing sign-in. Repoint only the restricted institutional deployment after acceptance. Leave the former database intact until the retention owner approves disposal.
+
+To roll back the application, disable institutional admission, wait for current runs to save, and direct the deployment back to the last compatible published revision. Version 1 rollback to the local-only software uses the untouched local backup with an approved reconciliation of new cloud reports. Do not blindly restore an older database over newer records. Roll back the public demo separately only if its own verification fails.

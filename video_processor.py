@@ -59,17 +59,21 @@ def _startup_error_detail(error):
 
 
 class ExamVideoProcessor:
-    """A single, consented synthetic examination, safe for callback threads.
+    """A single, consented browser examination, safe for callback threads.
 
     The UI owns this object for the lifetime of its unique WebRTC component.
-    Callbacks never access Streamlit or the authenticated workspace.
+    Callbacks never access Streamlit. Institutional runs use a server-bound grant.
     """
 
-    def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None):
+    def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None, institutional=None):
         if consent is not True:
             raise PermissionError("Camera consent is required.")
-        if not isinstance(minutes, int) or not 1 <= minutes <= 10:
+        if institutional is not None and not cloud:
+            raise ValueError("Institutional browser monitoring requires the cloud runtime.")
+        if institutional is None and (not isinstance(minutes, int) or not 1 <= minutes <= 10):
             raise ValueError("Choose a synthetic examination of 1–10 minutes.")
+        self.institutional = institutional
+        self.storage_pending = False
         self.lock = Lock()
         self.control_lock = Lock()
         self.ended = Event()
@@ -155,6 +159,13 @@ class ExamVideoProcessor:
                     self._finish("Time limit reached", now=now)
                 elif now - self.last_frame >= 10:
                     self._finish("Camera frame unavailable", interrupted=True, now=now)
+                elif self.institutional and now >= self.next_access_check:
+                    self.next_access_check = now + 15
+                    try:
+                        self.institutional.check()
+                    except Exception as error:
+                        logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
+                        self._finish("Institutional examination access interrupted", interrupted=True, now=now)
                 else:
                     self._publish(now)
 
@@ -175,9 +186,17 @@ class ExamVideoProcessor:
         try:
             if self.started:
                 self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted)
-                self.summary["mysql_status"] = "local"
+                self.summary["mysql_status"] = "local" if self.institutional is None else "institutional"
                 self.summary["browser_camera_consent"] = True
-                self.summary["synthetic"] = True
+                self.summary["synthetic"] = self.institutional is None
+                if self.institutional:
+                    self.storage_pending = True
+                    try:
+                        self.institutional.persist(self.summary)
+                    except Exception as error:
+                        logger.warning("Institutional report persistence failed (%s)", type(error).__name__)
+                    else:
+                        self.storage_pending = False
             else:
                 self.pipeline.close()
         except Exception as error:
@@ -185,6 +204,14 @@ class ExamVideoProcessor:
         finally:
             _browser_capacity.release()
             self._publish(now, finished=True)
+
+    def retry_storage(self):
+        with self.lock:
+            if not self.ended.is_set() or not self.storage_pending:
+                return
+            self.institutional.finish(self.summary)
+            self.storage_pending = False
+            self._publish(time.monotonic(), finished=True)
 
     def stop(self, reason="Ended by user", *, interrupted=False):
         self.request_stop(reason, interrupted=interrupted)
@@ -224,6 +251,7 @@ class ExamVideoProcessor:
                 "end_reason": self.end_reason,
                 "error": self.error,
                 "summary": self.summary,
+                "storage_pending": self.storage_pending,
                 "calibration_active": active and calibration.active,
                 "calibration_message": calibration.message,
                 "calibration_success": calibration.success,
@@ -254,7 +282,11 @@ class ExamVideoProcessor:
                         self._finish("Unsupported camera resolution", now=now)
                         return self._preview(frame, None)
                     if not self.started:
-                        self.pipeline.start(False, snapshot=self.snapshot)
+                        if self.institutional:
+                            self.pipeline.start(False, prepare=self.institutional.start)
+                            self.next_access_check = now + 15
+                        else:
+                            self.pipeline.start(False, snapshot=self.snapshot)
                         self.started = True
                     now = time.monotonic()
                     if self.pipeline.remaining(now) == 0:

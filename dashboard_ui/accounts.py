@@ -1,7 +1,10 @@
 ﻿from datetime import date
+from datetime import datetime, timezone
 import sqlite3
+import time
 import streamlit as st
 from services import portal as api, monitor
+from services.institution_db import InstitutionStore
 from .theme import ROOT, brand, intro
 from . import navigation
 
@@ -9,7 +12,8 @@ def success(message):
     st.session_state.flash = message
     st.rerun()
 
-def registration(token=None):
+def registration(token=None, *, root=None):
+    root = ROOT if root is None else root
     version = st.session_state.get("registration",0)
     with st.form(f"registration_{version}"):
         name = st.text_input("Full name")
@@ -17,9 +21,24 @@ def registration(token=None):
         cid = st.text_input("Candidate ID (leave blank to generate)") if token else ""
         password = st.text_input("Candidate password",type="password",help="Use 12–256 characters.")
         if st.form_submit_button("Create candidate",type="primary"):
-            cid = api.register(ROOT,name,email,password,cid,token)
+            cid = api.register(root,name,email,password,cid,token)
             st.session_state.registration = version+1
             success(f"Candidate {cid} registered. Sign in with the registered email.")
+
+def sign_in(root):
+    try:
+        with st.form("login",clear_on_submit=True):
+            email = st.text_input("Email")
+            password = st.text_input("Password",type="password")
+            if st.form_submit_button("Sign in",type="primary"):
+                token = api.login(root,email,password)
+                navigation.home()
+                st.session_state.token = token
+                st.session_state.page = "Overview"
+                st.rerun()
+    except ValueError as exc:
+        st.error(str(exc))
+
 
 def access():
     brand()
@@ -29,15 +48,7 @@ def access():
             st.success(st.session_state.pop("flash"))
         login,register = st.tabs(["Sign in","Register as candidate"])
         with login:
-            with st.form("login",clear_on_submit=True):
-                email = st.text_input("Email")
-                password = st.text_input("Password",type="password")
-                if st.form_submit_button("Sign in",type="primary"):
-                    token = api.login(ROOT,email,password)
-                    navigation.home()
-                    st.session_state.token = token
-                    st.session_state.page = "Overview"
-                    st.rerun()
+            sign_in(ROOT)
             st.caption("Use the eye icon to show your password. Password recovery is unavailable.")
         with register:
             registration()
@@ -46,25 +57,36 @@ def access():
     except sqlite3.Error:
         st.error("Account storage unavailable. Contact the administrator.")
 
-def profile(u,token):
+def profile(u,token, *, root=None):
+    root = ROOT if root is None else root
     with st.sidebar:
         with st.expander("My profile",expanded=True):
             st.text(u["email"])
             st.text(u["role"]+" · "+u["institution"])
             st.caption("Choose Light, Dark or System from the appearance selector in the upper-right app menu.")
+            if isinstance(root, InstitutionStore):
+                with st.form("change_password", clear_on_submit=True):
+                    current = st.text_input("Current password", type="password", max_chars=256)
+                    new = st.text_input("New password", type="password", max_chars=256)
+                    if st.form_submit_button("Change password"):
+                        api.change_password(root, token, current, new)
+                        navigation.home()
+                        st.session_state.flash = "Password changed. Sign in with your new password."
+                        st.rerun()
             if st.button("Log out",width="stretch"):
-                api.logout(ROOT,token)
+                api.logout(root,token)
                 navigation.home()
                 st.rerun()
 
-def settings(token,u,users):
+def settings(token,u,users, *, root=None):
+    root = ROOT if root is None else root
     if u["role"]!=api.ADMIN:
         st.info("Manage your appearance in My profile. Contact an administrator for account changes.")
         return
     st.subheader("Institution")
     name = st.text_input("Institution name",u["institution"])
     if st.button("Save institution"):
-        api.manage(ROOT,token,"institution",name)
+        api.manage(root,token,"institution",name)
         success("Institution updated.")
     st.subheader("Accounts")
     st.dataframe(users,hide_index=True)
@@ -73,7 +95,7 @@ def settings(token,u,users):
         role = st.selectbox("Staff role",[api.STAFF,api.ADMIN])
         password = st.text_input("Password (12–256 characters)",type="password")
         if st.form_submit_button("Create staff account"):
-            api.manage(ROOT,token,"create",email,role,password)
+            api.manage(root,token,"create",email,role,password)
             success("Account created.")
     others = [a for a in users if a["email"]!=u["email"]]
     if others:
@@ -81,12 +103,27 @@ def settings(token,u,users):
         choices = [api.STUDENT] if target["role"]==api.STUDENT else [api.STAFF,api.ADMIN]
         role = st.selectbox("Set access",choices+["Disabled"],index=None)
         if st.button("Apply access",disabled=not role):
-            api.manage(ROOT,token,"update",target["email"],role)
+            api.manage(root,token,"update",target["email"],role)
             success("Access updated. Previous sign-ins revoked.")
+        if isinstance(root, InstitutionStore):
+            with st.form("password_reset", clear_on_submit=True):
+                temporary = st.text_input("New account password", type="password", max_chars=256)
+                if st.form_submit_button("Reset selected account password"):
+                    api.manage(root, token, "reset", target["email"], password=temporary)
+                    success("Password reset. Deliver it privately to the account owner.")
 
 def history(rows):
     if rows:
+        def state(row):
+            if row["completed"]:
+                return "Completed"
+            if row.get("cancelled"):
+                return "Cancelled"
+            if row["session"]:
+                return "In progress" if (row.get("deadline") or 0) > time.time() else "Interrupted"
+            return "Scheduled"
         st.dataframe([{"Exam":a["exam"],"Date":a["day"],"Session":a["session"] or "Scheduled",
+                       **({"Status":state(a)} if "cancelled" in a else {}),
                        "Planned (min)":a["minutes"],
                        "Total elapsed (s)":str(round(a["seconds"],1)) if a["seconds"] is not None else "—",
                        "Observations":str(a["observations"]) if a["completed"] else "—",
@@ -94,12 +131,13 @@ def history(rows):
     else:
         st.caption("No assignments yet.")
 
-def candidates(token,people,rows,users):
+def candidates(token,people,rows,users, *, root=None):
+    root = ROOT if root is None else root
     intro("Directory","Candidates","Search the roster, open a profile or register a candidate.")
     if st.button("Add Candidate",type="primary"):
         st.session_state.add = True
     if st.session_state.get("add"):
-        registration(token)
+        registration(token, root=root)
     query = st.text_input("Search by name, email or ID").casefold()
     people = [p for p in people if query in " ".join(str(p.get(k,"")) for k in
                                                     ("candidate","candidate_id","email")).casefold()]
@@ -121,13 +159,13 @@ def candidates(token,people,rows,users):
                 if st.form_submit_button("Enable candidate login"):
                     if not verified:
                         raise ValueError("Verify the candidate before enabling login.")
-                    api.activate(ROOT,token,cid,password)
+                    api.activate(root,token,cid,password)
                     success("Candidate login enabled. Historical sessions remain unchanged.")
         name = st.text_input("Edit full name",p["candidate"],key="name_"+cid)
         email = st.text_input("Edit email",p["email"],key="email_"+cid) if users else None
         if st.button("Save candidate"):
             try:
-                api.edit(ROOT,token,cid,name,email=email)
+                api.edit(root,token,cid,name,email=email)
             except (ValueError,PermissionError) as exc:
                 st.error(str(exc))
             except (sqlite3.Error,OSError):
@@ -136,10 +174,20 @@ def candidates(token,people,rows,users):
                 success("Candidate profile updated.")
         confirm = st.checkbox("Archive this candidate and disable sign-in",key="archive_"+cid)
         if st.button("Archive candidate",disabled=not confirm):
-            api.edit(ROOT,token,cid,p["candidate"],True)
+            api.edit(root,token,cid,p["candidate"],True)
             success("Candidate archived.")
+        if users and isinstance(root, InstitutionStore):
+            from services.institution_trials import assign_roster
+            examiners = [user["email"] for user in users if user["enabled"] and user["role"] == api.STAFF]
+            examiner = st.selectbox("Roster examiner", examiners, key=f"roster_{cid}", index=None)
+            if st.button("Assign roster examiner", disabled=examiner is None):
+                assign_roster(root, token, cid, examiner)
+                success("Roster examiner updated.")
 
-def exams(token,u,people,rows,users):
+def exams(token,u,people,rows,users, *, root=None):
+    root = ROOT if root is None else root
+    cloud = isinstance(root, InstitutionStore)
+    from services.institution_trials import MAX_MINUTES, cancel
     st.subheader("Schedule an examination")
     staff = [a["email"] for a in users if a["enabled"] and a["role"]==api.STAFF] if u["role"]==api.ADMIN else [u["email"]]
     if not staff:
@@ -150,18 +198,26 @@ def exams(token,u,people,rows,users):
     with st.form("exam"):
         title = st.text_input("Exam name")
         subject = st.text_input("Subject")
-        day = st.date_input("Exam date",min_value=date.today())
-        minutes = st.number_input("Planned minutes",1,720,60)
+        day = st.date_input("Exam date (UTC)" if cloud else "Exam date",
+                            min_value=datetime.now(timezone.utc).date() if cloud else date.today())
+        minutes = st.number_input("Planned minutes",1,MAX_MINUTES if cloud else 720,60)
         examiner = st.selectbox("Examiner",staff)
         instructions = st.text_input("Instructions",max_chars=2000)
         ids = st.multiselect("Candidates",list(names),format_func=lambda k:k+" · "+names[k])
         if st.form_submit_button("Schedule examination",type="primary"):
-            api.schedule(ROOT,token,title,subject,day,minutes,examiner,instructions,ids)
+            api.schedule(root,token,title,subject,day,minutes,examiner,instructions,ids)
             success("Examination assigned.")
     st.subheader("Assignments")
     st.dataframe([{k.title():str(v) if v is not None else "—" for k,v in r.items()
                    if k in ("cid","exam","subject","examiner","day","minutes","session")} for r in rows],
                  hide_index=True)
+    if cloud:
+        active = {row["exam_id"]: f'{row["day"]} · {row["exam"]}' for row in rows if not row["cancelled"]}
+        with st.form("cancel_exam"):
+            exam = st.selectbox("Examination to cancel", list(active), format_func=active.get, index=None)
+            if st.form_submit_button("Cancel examination", disabled=exam is None):
+                cancel(root, token, exam)
+                success("Examination cancelled.")
 
 @st.fragment(run_every=2)
 def watch(token,aid):

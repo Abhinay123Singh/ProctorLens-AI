@@ -13,16 +13,21 @@ def home():
         del st.session_state[key]
 
 
-def render(demo,source):
+def render(demo,source, *, institutional=False, admin=False):
     with st.sidebar:
         brand()
         for group,links in NAV.items():
+            if institutional:
+                links = [pair for pair in links if pair[0] != "Evidence gallery" and (admin or pair[0] != "Settings")]
+            if not links:
+                continue
             st.html(f'<div class="eyebrow">{group}</div>')
             for label,icon in links:
                 selected = label == st.session_state.page or (label=="Session history" and st.session_state.page=="Session detail")
                 button(label,label,"nav_"+icon,primary=selected,icon=icon)
         subtitle = "Synthetic data only" if demo else source
-        st.html(f'<div class="rail"><strong>{"Demo workspace" if demo else "Local workspace"}</strong><br>{subtitle}<br>Human review required</div>')
+        workspace = "Demo workspace" if demo else "Institutional workspace" if institutional else "Local workspace"
+        st.html(f'<div class="rail"><strong>{workspace}</strong><br>{subtitle}<br>Human review required</div>')
         if demo:
             st.button("Back to home",on_click=home,icon=":material/home:",width="stretch")
     if demo:

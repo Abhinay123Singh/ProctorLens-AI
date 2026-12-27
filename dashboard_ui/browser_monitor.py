@@ -62,15 +62,19 @@ class BrowserTransport:
     def __init__(self):
         self.context = None
         self.seen_active = False
+        self.seen_playing = False
         self.idle_since = None
         self.stop_sent_at = None
         self.confirmed = False
 
     def observe(self, context):
         self.context = context
+        self.seen_playing |= context.state.playing
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
+        elif self.stop_sent_at is not None and self.idle_since is None:
+            self.idle_since = time.monotonic()
 
     def on_change(self, processor):
         if self.context is None:
@@ -79,7 +83,8 @@ class BrowserTransport:
             self.observe(self.context)
         elif self.seen_active:
             self.idle_since = time.monotonic()
-            processor.request_stop("Browser camera disconnected", interrupted=True)
+            if self.seen_playing:
+                processor.request_stop("Browser camera disconnected", interrupted=True)
 
     def request_shutdown(self):
         if self.stop_sent_at is None:
@@ -100,7 +105,7 @@ class BrowserTransport:
         return self.confirmed
 
 
-def completion(status, transport):
+def completion(status, transport, *, institutional=False):
     if status["ended"]:
         st.subheader("Examination completed" if status["started"] else "Examination did not start")
     else:
@@ -124,13 +129,18 @@ def completion(status, transport):
         episodes.metric("Unique episodes", summary["unique_episodes"])
         calibration.metric("Calibration status", summary["calibration_status"])
         st.caption("All observations require human review. They do not establish misconduct.")
-        st.download_button("Download JSON report", json.dumps(summary, indent=2, allow_nan=False),
-                           file_name=f"browser_trial_{summary['session_id']}.json",
-                           mime="application/json", on_click="ignore")
+        if institutional:
+            if status["storage_pending"]:
+                st.error("Report storage is unconfirmed. Keep this page open and retry saving.")
+            else:
+                st.success("Examination report saved for authorized reviewers.")
+        else:
+            st.download_button("Download JSON report", json.dumps(summary, indent=2, allow_nan=False),
+                               file_name=f"browser_trial_{summary['session_id']}.json",
+                               mime="application/json", on_click="ignore")
 
 
 def render(*, cloud=False):
-    from streamlit_webrtc import WebRtcMode, webrtc_streamer
     from cloud_models import ModelUnavailable
     from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
 
@@ -174,14 +184,31 @@ def render(*, cloud=False):
             st.rerun()
         return
 
-    transport = st.session_state.browser_transport
-    config = st.session_state.browser_rtc_config
+    def reset():
+        del st.session_state.browser_processor
+        del st.session_state.browser_transport
+        del st.session_state.browser_rtc_config
+
+    render_active(processor, st.session_state.browser_transport, st.session_state.browser_rtc_config, reset)
+
+
+def render_active(processor, transport, config, reset, *, institutional=False):
+    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+    from services.institution_db import StorageUnavailable
+
+    reset_label = "Return to my examinations" if institutional else "New browser trial"
     if transport.confirmed:
-        completion(processor.status(), transport)
-        if st.button("New browser trial"):
-            del st.session_state.browser_processor
-            del st.session_state.browser_transport
-            del st.session_state.browser_rtc_config
+        status = processor.status()
+        completion(status, transport, institutional=institutional)
+        if institutional and status["storage_pending"] and st.button("Retry saving report", type="primary"):
+            try:
+                processor.retry_storage()
+            except (StorageUnavailable, PermissionError, ValueError):
+                st.error("The report could not be saved. Contact your administrator if this persists.")
+            else:
+                st.rerun()
+        if st.button(reset_label, disabled=institutional and status["storage_pending"]):
+            reset()
             st.rerun()
         return
 
@@ -194,8 +221,8 @@ def render(*, cloud=False):
         # including component events, so timer reruns cannot interrupt an offer.
         with st.container():
             if status["stopping"]:
-                completion(status, transport)
-                st.button("New browser trial", disabled=True)
+                completion(status, transport, institutional=institutional)
+                st.button(reset_label, disabled=True)
             else:
                 timer, calibrate, stop = st.columns([1, 1, 1])
                 remaining = status["remaining"]

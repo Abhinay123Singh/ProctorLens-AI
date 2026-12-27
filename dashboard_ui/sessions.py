@@ -61,7 +61,7 @@ def choose(records):
     return lookup[sid]
 
 
-def detail(s):
+def detail(s, *, institutional=False):
     intro("Session detail",s.get("exam") or "Examination session",local_clock(s.get("started_at")) or "Start time unavailable")
     timing = durations(s)
     cards([("clock",label,display(timing[key], " s")) for label, key in DURATION_FIELDS])
@@ -73,12 +73,16 @@ def detail(s):
         st.warning("MySQL sync could not be confirmed. The local report was saved.")
     elif storage == "saved":
         st.caption("MySQL mirror saved.")
+    elif storage == "institutional":
+        st.caption("Saved in institutional storage.")
     elif storage == "local":
         st.caption("Saved in local report mode.")
     if s.get("end_reason"):
         st.caption(f"Session ended · {s['end_reason']}")
-    a,b,c = st.columns(3)
-    for column,label,page in [(a,"Review items","Review center"),(b,"View evidence","Evidence gallery"),(c,"Session report","Reports")]:
+    links = [("Review items","Review center"),("Session report","Reports")]
+    if not institutional:
+        links.insert(1, ("View evidence","Evidence gallery"))
+    for column,(label,page) in zip(st.columns(len(links)), links):
         with column:
             button(label,page,"jump_"+page,s["session_id"])
     timeline,calibration,context = st.tabs(["Timeline","Calibration","Exam details"])
@@ -117,7 +121,8 @@ def show_audit(entries):
     })
 
 
-def review(s,demo):
+def review(s,demo, *, root=None):
+    root = ROOT if root is None else root
     intro("Human review","Review center","Inspect each observation in context. Only a person can determine the next step.")
     if not s["timeline"]:
         st.info("There are no review items in this session.")
@@ -159,19 +164,21 @@ def review(s,demo):
                     st.session_state.practice.append(dict(session=s["session_id"],episode=str(e["id"]),state=state,
                         reviewer=reviewer,remarks=remarks, recorded_at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
                 else:
-                    portal.review(ROOT,st.session_state.token,s["session_id"],e["id"],state,remarks)
+                    portal.review(root,st.session_state.token,s["session_id"],e["id"],state,remarks)
                 st.session_state.flash = "Review added to the audit trail."
                 st.rerun()
     show_audit(s["audit"])
 
 
-def downloads(s,demo):
+def downloads(s,demo, *, institutional=False):
     intro("Exports","Reports","Review report contents and download a local copy.")
     counts = review_counts(s)
     st.text(f"Session {s['session_id']} · {s['status']}",width="stretch")
     st.caption(f"{display(counts['raw_event_count'])} raw events · {counts['unique_episodes']} review episodes")
     if demo:
         st.info("Downloads are restricted to the local workspace. Explore the sample report below.")
+    elif institutional:
+        private_downloads(s)
     else:
         base = export_name(s)
         previews = []
@@ -190,6 +197,30 @@ def downloads(s,demo):
     st.caption("Human review is mandatory. No automatic misconduct decisions.")
     with st.expander("Session report preview",expanded=demo):
         st.json(json_view(s),expanded=1)
+
+
+def private_downloads(record):
+    """Deliver export bytes over the authorized session, with no public media URL."""
+    from base64 import b64encode
+    from html import escape
+    from streamlit.components.v1 import html
+
+    base = export_name(record)
+    links = []
+    for label, extension, mime, content in (
+        ("Excel workbook", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx(record)),
+        ("PDF report", "pdf", "application/pdf", pdf(record)),
+        ("CSV timeline", "csv", "text/csv", csv_bytes(record)),
+        ("JSON session", "json", "application/json", json_bytes(record)),
+    ):
+        encoded = b64encode(content).decode("ascii")
+        name = escape(f"{base}.{extension}", quote=True)
+        links.append(f'<a download="{name}" href="data:{mime};base64,{encoded}">{label}</a>')
+    html("""<!doctype html><meta charset="utf-8"><style>
+      body { margin: 0; display: flex; flex-wrap: wrap; gap: .6rem; font: 1rem system-ui; }
+      a { color: #fff; background: #14665f; padding: .55rem .8rem; border-radius: .35rem; }
+      a:focus-visible { outline: 3px solid #5aa2da; outline-offset: 2px; }
+      </style>""" + "".join(links), height=108, tab_index=0)
 
 
 def gallery(s,demo):
