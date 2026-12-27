@@ -36,6 +36,8 @@ Gitleaks 8.30.1 found no leaks in the 10 scanned commits or the final source sna
 
 The dependency audit reported one medium-severity Pillow 13.0.0 availability advisory, [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9). The public browser trial takes video frames through PyAV and accepts no TIFF uploads. Institutional evidence loading allows JPEG only, and the project does not call the affected Pillow ImageMath operations. PyPI had no fixed distribution when checked. The CI audit remains strict and reports this advisory until a fixed wheel is available and verified.
 
+CI pins its pip tooling to 26.3.1 to address advisories on the older bundled installer. It audits the installed package versions. For the two hash-pinned PyTorch CPU wheels, it uses the public release versions in PyPI advisory lookups.
+
 ## Verification record
 
 | Check | Phase 15 result |

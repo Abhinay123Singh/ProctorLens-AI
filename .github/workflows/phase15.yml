@@ -29,6 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           xargs -r sudo apt-get install -y --no-install-recommends < packages.txt
+          python -m pip install --only-binary=:all: pip==26.3.1
           python -m pip install --only-binary=:all: -r cloud/requirements.txt
           python -m pip check
       - name: Check source syntax and native MediaPipe linkage
@@ -48,9 +49,21 @@ jobs:
       - name: Audit installed Python dependencies
         run: |
           python -m venv "$RUNNER_TEMP/audit"
-          "$RUNNER_TEMP/audit/bin/pip" install pip-audit==2.10.1
-          runtime_packages="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --path "$runtime_packages"
+          "$RUNNER_TEMP/audit/bin/pip" install --only-binary=:all: pip==26.3.1 pip-audit==2.10.1
+          audit_requirements="$RUNNER_TEMP/installed-requirements.txt"
+          python - > "$audit_requirements" <<'PY'
+          import sysconfig
+          from importlib.metadata import distributions
+
+          for package in distributions(path=[sysconfig.get_path("purelib")]):
+              name = package.metadata["Name"]
+              version = package.version
+              # PyPI tracks these upstream CPU builds by their public release versions.
+              if name.lower() in {"torch", "torchvision"}:
+                  version = version.removesuffix("+cpu")
+              print(f"{name}=={version}")
+          PY
+          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --no-deps --disable-pip -r "$audit_requirements"
 
   secrets:
     runs-on: ubuntu-22.04
