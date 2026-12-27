@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 590 440" font-family="Segoe UI,Arial,sans-serif">
+<defs><pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1.35" fill="#7DABC9" opacity=".48"/></pattern>
+<filter id="soft" x="-30%" y="-30%" width="170%" height="190%"><feDropShadow dy="12" stdDeviation="14" flood-color="#112D58" flood-opacity=".14"/></filter></defs>
+<rect x="28" y="16" width="536" height="399" rx="50" fill="url(#dots)"/>
+<circle cx="296" cy="211" r="192" fill="#C2EDE8" opacity=".48"/>
+<g filter="url(#soft)"><rect x="52" y="48" width="475" height="332" rx="22" fill="#101F3D"/></g>
+<g fill="#5C7395"><circle cx="78" cy="72" r="4"/><circle cx="92" cy="72" r="4"/><circle cx="106" cy="72" r="4"/></g>
+<text x="284" y="77" text-anchor="middle" font-size="13" fill="#D4E1F8" font-weight="600">Session review</text>
+<rect x="71" y="95" width="438" height="219" rx="13" fill="#264368"/>
+<path d="M71 251L240 95h106L108 314H83q-12 0-12-12Z" fill="#335276"/>
+<rect x="384" y="115" width="98" height="142" rx="9" fill="#496A8E"/>
+<path d="M432 115v142m-48-72h98" stroke="#264368" stroke-width="7"/>
+<path d="M176 314q12-60 76-68h53q55 9 70 68" fill="#43BBAA"/>
+<path d="M254 219h46v33q-22 32-46 0Z" fill="#C48269"/>
+<path d="M229 176q-3-51 48-51t47 51v20q-6 48-48 49-43-4-47-49Z" fill="#EDB597"/>
+<path d="M226 202q-27-76 33-85 56-14 68 30l-5 54-9-26q-35-4-53-26-4 18-27 27Z" fill="#101F3D"/>
+<path d="M252 188h5m34 0h5m-30 32q8 5 18 0" stroke="#613E40" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+<path d="M205 141v-19h20m106 0h19v19m0 91v20h-19m-106 0h-20v-20" fill="none" stroke="#67F5D3" stroke-width="3.5" stroke-linecap="round"/>
+<path d="M202 314l-6-38q-1-8 8-8h148q8 0 7 8l-6 38" fill="#93ADC9"/>
+<circle cx="277" cy="292" r="7" fill="#E0EEFF"/>
+<path d="M87 345h410" stroke="#45618B" stroke-width="5" stroke-linecap="round"/>
+<path d="M87 345h177" stroke="#54DFBE" stroke-width="5" stroke-linecap="round"/>
+<circle cx="264" cy="345" r="7" fill="white"/><circle cx="335" cy="345" r="5" fill="#FFBF78"/>
+<g filter="url(#soft)"><rect x="378" y="18" width="201" height="66" rx="15" fill="white"/>
+<rect x="7" y="247" width="180" height="72" rx="15" fill="white"/></g>
+<circle cx="410" cy="51" r="18" fill="#DBF8F1"/><path d="M402 51l6 6 11-13" fill="none" stroke="#077C70" stroke-width="3"/>
+<g font-size="14" font-weight="600" fill="#112848"><text x="438" y="48">Calibration</text><text x="29" y="274">Observation log</text></g>
+<text x="438" y="66" font-size="12" fill="#06786B">Complete</text>
+<text x="29" y="299" font-size="12" fill="#45618B">For human review</text>
+<text x="290" y="413" fill="#52778D" font-size="11" text-anchor="middle" letter-spacing="2">ILLUSTRATIVE SESSION</text></svg>

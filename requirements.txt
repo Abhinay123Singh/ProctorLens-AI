@@ -1,0 +1,5 @@
+-r requirements-dashboard.txt
+opencv-python
+mediapipe
+numpy
+ultralytics

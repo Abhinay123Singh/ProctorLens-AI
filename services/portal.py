@@ -1,0 +1,347 @@
+﻿"""One institution per local installation. Only verified runs grant report access."""
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
+from hashlib import sha256
+import json
+import re
+import secrets
+import time
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from . import registry
+
+ADMIN, STAFF, STUDENT = "Administrator", "Examiner", "Candidate"
+HASH = PasswordHasher()
+DUMMY = HASH.hash(secrets.token_hex())
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS institution(id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS accounts(
+ email TEXT PRIMARY KEY, digest TEXT NOT NULL, role TEXT NOT NULL,
+ cid TEXT UNIQUE REFERENCES candidates(id), org INTEGER DEFAULT 1 REFERENCES institution(id),
+ enabled INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS tickets(
+ digest TEXT PRIMARY KEY, email TEXT REFERENCES accounts(email), expires REAL, idle REAL);
+CREATE TABLE IF NOT EXISTS attempts(email TEXT PRIMARY KEY, since REAL, failures INTEGER);
+CREATE TABLE IF NOT EXISTS roster(
+ cid TEXT PRIMARY KEY REFERENCES candidates(id), owner TEXT REFERENCES accounts(email),
+ archived INTEGER DEFAULT 0, org INTEGER DEFAULT 1 REFERENCES institution(id));
+CREATE TABLE IF NOT EXISTS schedule(
+ id INTEGER PRIMARY KEY, exam TEXT, subject TEXT, day TEXT, minutes INTEGER,
+ examiner TEXT REFERENCES accounts(email), instructions TEXT, org INTEGER DEFAULT 1 REFERENCES institution(id));
+CREATE TABLE IF NOT EXISTS assignments(
+ id INTEGER PRIMARY KEY, exam_id INTEGER REFERENCES schedule(id), cid TEXT REFERENCES roster(cid),
+ UNIQUE(exam_id,cid));
+CREATE TABLE IF NOT EXISTS runs(
+ session TEXT PRIMARY KEY REFERENCES exams(session), assignment INTEGER UNIQUE REFERENCES assignments(id),
+ started TEXT, completed TEXT, seconds REAL, observations INTEGER, calibration TEXT, consent INTEGER);
+CREATE TABLE IF NOT EXISTS captures(
+ session TEXT REFERENCES runs(session), reference TEXT, PRIMARY KEY(session,reference));
+"""
+
+def migrate(root):
+    with registry.connection(root) as db:
+        db.executescript(SCHEMA)
+
+def clean(field, value, limit=160):
+    value = value.strip()
+    if not value or not value.isprintable() or len(value)>limit:
+        raise ValueError(f"{field} requires 1–{limit} printable characters.")
+    return value
+
+def address(value):
+    email = clean("Email", value).casefold()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email):
+        raise ValueError("Email address is invalid.")
+    return email
+
+def account(db,email,password,role,cid=None):
+    email = address(email)
+    if not 12 <= len(password) <= 256 or not password.strip():
+        raise ValueError("Password must contain 12–256 characters.")
+    if db.execute("SELECT 1 FROM accounts WHERE email=?", (email,)).fetchone():
+        raise ValueError("Email already registered.")
+    db.execute("INSERT INTO accounts(email,digest,role,cid) VALUES(?,?,?,?)",
+               (email,HASH.hash(password),role,cid))
+
+def setup(root,org,email,password):
+    migrate(root)
+    with registry.connection(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM accounts").fetchone():
+            raise ValueError("Setup already completed.")
+        db.execute("INSERT INTO institution VALUES(1,?)",(clean("Institution",org),))
+        account(db,email,password,ADMIN)
+
+def digest(token):
+    return sha256(token.encode()).hexdigest()
+
+def login(root,email,password):
+    email = email.strip().casefold()[:320]
+    with registry.connection(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        rate = db.execute("SELECT * FROM attempts WHERE email=?", (email,)).fetchone()
+        if rate and now-rate["since"]<900 and rate["failures"]>=5:
+            raise ValueError("Too many attempts. Try again after 15 minutes.")
+        user = db.execute("SELECT * FROM accounts WHERE email=? AND enabled=1",(email,)).fetchone()
+        try:
+            valid = HASH.verify(user["digest"] if user else DUMMY,password[:257])
+        except VerificationError:
+            valid = False
+        if valid and user:
+            token = secrets.token_urlsafe(32)
+            db.execute("INSERT INTO tickets VALUES(?,?,?,?)",(digest(token),email,now+28800,now+1800))
+            db.execute("UPDATE attempts SET failures=0,since=? WHERE email=?",(now,email))
+            return token
+        fresh = not rate or now-rate["since"]>=900
+        db.execute("""INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(email)
+                   DO UPDATE SET since=excluded.since, failures=excluded.failures""",
+                   (email,now if fresh else rate["since"],1 if fresh else rate["failures"]+1))
+    raise ValueError("Sign-in failed. Check your email and password.")
+
+def logout(root,token):
+    with registry.connection(root) as db:
+        db.execute("UPDATE tickets SET expires=0 WHERE digest=?",(digest(token),))
+
+@contextmanager
+def authorized(root,token,*roles):
+    with registry.connection(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        u = db.execute("""SELECT a.email,a.role,a.cid,i.name institution FROM tickets t
+            JOIN accounts a USING(email) JOIN institution i ON i.id=a.org
+            WHERE t.digest=? AND t.expires>? AND t.idle>? AND a.enabled=1""",
+            (digest(token),now,now)).fetchone()
+        if not u or (roles and u["role"] not in roles):
+            raise PermissionError("Please sign in with an authorized account.")
+        db.execute("UPDATE tickets SET idle=? WHERE digest=?",(now+1800,digest(token)))
+        yield db,dict(u)
+
+def register(root,name,email,password,cid="",token=None):
+    if token is None:
+        with registry.connection(root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            return create(db,name,email,password,"",None)
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        return create(db,name,email,password,cid,u["email"])
+
+def create(db,name,email,password,cid,owner):
+    org = db.execute("SELECT name FROM institution").fetchone()
+    if not org:
+        raise ValueError("Administrator setup required.")
+    cid = cid.strip() or "PL-"+secrets.token_hex(6).upper()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}",cid):
+        raise ValueError("Candidate ID must use 1–48 letters, digits, underscores or hyphens.")
+    if db.execute("SELECT 1 FROM candidates WHERE id=? COLLATE NOCASE",(cid,)).fetchone():
+        raise ValueError("Candidate ID already exists.")
+    profile = dict(candidate_id=cid,candidate=clean("Name",name),email=address(email),institution=org[0])
+    db.execute("INSERT INTO candidates VALUES(?,?)",(cid,json.dumps(profile)))
+    db.execute("INSERT INTO roster(cid,owner) VALUES(?,?)",(cid,owner))
+    account(db,email,password,STUDENT,cid)
+    return cid
+
+def people(db,u):
+    return [dict(json.loads(r[0]),archived=bool(r[1])) for r in db.execute("""
+        SELECT c.profile,r.archived FROM candidates c LEFT JOIN roster r ON c.id=r.cid
+        WHERE ? OR c.id=? OR (? AND (r.owner=? OR EXISTS(
+        SELECT 1 FROM assignments a JOIN schedule s ON s.id=a.exam_id
+        WHERE a.cid=c.id AND s.examiner=?))) ORDER BY c.id""",
+        (u["role"]==ADMIN,u["cid"] if u["role"]==STUDENT else None,
+         u["role"]==STAFF,u["email"],u["email"]))]
+
+def activate(root,token,cid,password):
+    """An administrator verifies identity in person before enabling a legacy profile."""
+    with authorized(root,token,ADMIN) as (db,u):
+        row = db.execute("""SELECT profile FROM candidates c LEFT JOIN roster r ON r.cid=c.id
+            WHERE c.id=? AND coalesce(r.archived,0)=0 AND NOT EXISTS
+            (SELECT 1 FROM accounts WHERE cid=c.id)""",(cid,)).fetchone()
+        if not row:
+            raise ValueError("Select an active candidate without a login.")
+        db.execute("INSERT INTO roster(cid) VALUES(?) ON CONFLICT(cid) DO NOTHING",(cid,))
+        account(db,json.loads(row[0])["email"],password,STUDENT,cid)
+
+def update_candidate_email(db,cid,email):
+    """Update the login and revoke its tickets in the caller's transaction."""
+    email = address(email)
+    duplicate_account = any(
+        row["email"].strip().casefold() == email
+        for row in db.execute("SELECT email FROM accounts WHERE cid IS NULL OR cid<>?", (cid,))
+    )
+    duplicate_profile = any(
+        json.loads(row["profile"]).get("email", "").strip().casefold() == email
+        for row in db.execute("SELECT profile FROM candidates WHERE id<>?", (cid,))
+    )
+    if duplicate_account or duplicate_profile:
+        raise ValueError("That email address is already in use.")
+
+    account = db.execute("SELECT email FROM accounts WHERE cid=?", (cid,)).fetchone()
+    if account and account["email"] != email:
+        old_email = account["email"]
+        # Keep ticket rows while moving their account reference and revoking access.
+        db.execute("PRAGMA defer_foreign_keys=ON")
+        db.execute("UPDATE accounts SET email=? WHERE cid=?", (email,cid))
+        db.execute("UPDATE tickets SET email=?,expires=0 WHERE email=?", (email,old_email))
+    return email
+
+
+def edit(root,token,cid,name,archive=False,*,email=None):
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        profile = next((p for p in people(db,u) if p["candidate_id"]==cid),None)
+        if not profile or (u["role"]!=ADMIN and not db.execute(
+                "SELECT 1 FROM roster WHERE cid=? AND owner=?",(cid,u["email"])).fetchone()):
+            raise PermissionError("Only the registering examiner or administrator can edit this profile.")
+        profile.pop("archived")
+        profile["candidate"] = clean("Name",name)
+        if email is not None:
+            if u["role"] != ADMIN:
+                raise PermissionError("Only administrators can update candidate email addresses.")
+            # Saving the name alone must still work for legacy profiles with duplicate emails.
+            if email != profile.get("email"):
+                profile["email"] = update_candidate_email(db,cid,email)
+        db.execute("UPDATE candidates SET profile=? WHERE id=?",(json.dumps(profile),cid))
+        if archive:
+            db.execute("""INSERT INTO roster(cid,archived) VALUES(?,1)
+                        ON CONFLICT(cid) DO UPDATE SET archived=1""",(cid,))
+            db.execute("UPDATE accounts SET enabled=0 WHERE cid=?",(cid,))
+
+def manage(root,token,action,value,role=None,password=None):
+    with authorized(root,token,ADMIN) as (db,u):
+        if action=="institution":
+            db.execute("UPDATE institution SET name=?",(clean("Institution",value),))
+        elif action=="create" and role in (ADMIN,STAFF):
+            account(db,value,password,role)
+        elif action=="update" and value!=u["email"] and role in (ADMIN,STAFF,"Disabled",STUDENT):
+            row = db.execute("SELECT cid FROM accounts WHERE email=?",(value,)).fetchone()
+            if not row or (role!="Disabled" and bool(row[0])!=(role==STUDENT)):
+                raise ValueError("Keep staff and candidate identities separate.")
+            if db.execute("SELECT 1 FROM roster WHERE cid=? AND archived=1",(row[0],)).fetchone():
+                raise ValueError("Archived candidate.")
+            db.execute("UPDATE tickets SET expires=0 WHERE email=?",(value,))
+            db.execute("UPDATE accounts SET enabled=?,role=CASE WHEN ? THEN role ELSE ? END WHERE email=?",
+                       (role!="Disabled",role=="Disabled",role,value))
+        else:
+            raise PermissionError("Invalid account action.")
+
+
+def schedule(root,token,exam,subject,day,minutes,examiner,instructions,cids):
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        if u["role"]==STAFF and examiner!=u["email"]:
+            raise PermissionError
+        if not db.execute("SELECT 1 FROM accounts WHERE email=? AND role=? AND enabled=1",
+                          (examiner,STAFF)).fetchone():
+            raise ValueError("Select an active examiner.")
+        if day<date.today() or not isinstance(minutes,int) or not 1<=minutes<=720:
+            raise ValueError("Choose today or later and a duration of 1–720 minutes.")
+        allowed = {p["candidate_id"] for p in people(db,u) if not p["archived"]}
+        if not cids or not set(cids)<=allowed:
+            raise ValueError("Select active candidates within your roster.")
+        eid = db.execute("""INSERT INTO schedule(exam,subject,day,minutes,examiner,instructions)
+            VALUES(?,?,?,?,?,?)""",(clean("Exam",exam),clean("Subject",subject),day.isoformat(),
+            minutes,examiner,clean("Instructions",instructions,2000))).lastrowid
+        for cid in set(cids):
+            db.execute("INSERT INTO roster(cid) VALUES(?) ON CONFLICT(cid) DO NOTHING",(cid,))
+            db.execute("INSERT INTO assignments(exam_id,cid) VALUES(?,?)",(eid,cid))
+        return eid
+
+def assigned(db,u):
+    return [dict(r) for r in db.execute("""SELECT a.id,a.cid,s.exam,s.subject,s.day,s.minutes,
+        s.instructions,s.examiner,r.session,r.started,r.completed,r.seconds,r.observations,r.calibration
+        FROM assignments a JOIN schedule s ON a.exam_id=s.id LEFT JOIN runs r ON r.assignment=a.id
+        WHERE ? OR s.examiner=? OR a.cid=? ORDER BY day DESC,a.id DESC""",
+        (u["role"]==ADMIN,u["email"] if u["role"]==STAFF else None,
+         u["cid"] if u["role"]==STUDENT else None))]
+
+def workspace(root,token):
+    with authorized(root,token,ADMIN,STAFF,STUDENT) as (db,u):
+        users = [dict(r) for r in db.execute("SELECT email,role,enabled,cid FROM accounts")] if u["role"]==ADMIN else []
+        return u,people(db,u),assigned(db,u),users
+
+def prepare(root,token,aid,sid=None,consent=False):
+    with authorized(root,token,STUDENT) as (db,u):
+        a = next((x for x in assigned(db,u) if x["id"]==aid),None)
+        if not a or a["session"] or a["day"]!=date.today().isoformat():
+            raise PermissionError("This assignment is unavailable today or already started.")
+        p = people(db,u)[0]
+        if p["archived"]:
+            raise PermissionError
+        snapshot = dict(candidate_id=a["cid"],candidate=p["candidate"],institution=u["institution"],
+                        exam=a["exam"],subject=a["subject"],minutes=a["minutes"],assignment_id=aid)
+        if sid is not None:
+            from .evidence_service import safe_id
+            if not safe_id(sid):
+                raise ValueError("Invalid session ID.")
+            sid = str(sid)
+            if any((root/"reports"/f"{prefix}_{sid}.{ext}").exists() for prefix,ext in
+                   (("review_summary","json"),("review_timeline","csv"))) or (root/"evidence"/f"session_{sid}").exists():
+                raise ValueError("Session ID already used.")
+            db.execute("INSERT INTO exams VALUES(?,?)",(sid,json.dumps(snapshot)))
+            db.execute("INSERT INTO runs(session,assignment,started,consent) VALUES(?,?,?,?)",
+                       (sid,aid,datetime.now(timezone.utc).isoformat(),int(consent)))
+        return snapshot
+
+def finish(root,summary):
+    sid = str(summary["session_id"])
+    with registry.connection(root) as db:
+        if db.execute("""UPDATE runs SET completed=?,seconds=?,observations=?,calibration=?
+            WHERE session=? AND completed IS NULL""",(datetime.now(timezone.utc).isoformat(),
+            summary["session_duration_s"],summary["raw_event_count"],summary["calibration_status"],sid)).rowcount:
+            db.executemany("""INSERT INTO captures(session,reference)
+                SELECT session, ? FROM runs WHERE session=? AND consent=1""",
+                [(ref,sid) for ref in summary.get("evidence_references", [])])
+
+def remaining(start,minutes,now):
+    import math
+    return max(0,math.ceil(minutes*60-(now-start)))
+
+def scope(db,u):
+    if u["role"]==ADMIN:
+        return None
+    return {a["session"] for a in assigned(db,u) if a["session"]}
+
+def reports(root,token):
+    from .data_service import load,mysql_sessions,decorate,hide_evidence
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        allowed = scope(db,u)
+        consent = dict(db.execute("SELECT session,consent FROM runs").fetchall())
+        reserved = {row[0] for row in db.execute("SELECT session FROM exams")}
+    _,links,audit = registry.read(root)
+    records,errors = load(root)
+    source = mysql_sessions(records, reserved) if allowed is None else "Assigned reports"
+    rows = []
+    for sid,row in records.items():
+        if allowed is not None and sid not in allowed:
+            continue
+        row.update(links.get(sid,{}))
+        if consent.get(sid) == 0:
+            hide_evidence(row)
+        row["reviewer_remarks"] = [a["remarks"] for a in audit if a["session"]==sid]
+        rows.append(row)
+    return decorate(rows,audit),source,errors if allowed is None else []
+
+def review(root,token,sid,episode,state,remarks):
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        allowed = scope(db,u)
+        if allowed is not None and str(sid) not in allowed:
+            raise PermissionError
+        if state not in registry.STATES or not remarks.strip() or len(remarks)>2000:
+            raise ValueError("Choose a decision and enter up to 2,000 characters.")
+        db.execute("""INSERT INTO reviews(session,episode,state,remarks,reviewer,recorded_at)
+                    VALUES(?,?,?,?,?,?)""",(str(sid),str(episode),state,remarks.strip(),u["email"],
+                    datetime.now(timezone.utc).isoformat(timespec="seconds")))
+
+def evidence(root,token,record,ref,thumb=False):
+    from .evidence_service import image
+    with authorized(root,token,ADMIN,STAFF) as (db,u):
+        allowed = scope(db,u)
+        sid = str(record["session_id"])
+        if allowed is not None and sid not in allowed:
+            raise PermissionError
+        run = db.execute("SELECT consent FROM runs WHERE session=?",(sid,)).fetchone()
+        if run is not None and not run["consent"]:
+            return None
+        if allowed is not None and not db.execute(
+                "SELECT 1 FROM captures WHERE session=? AND reference=?",(sid,ref)).fetchone():
+            raise PermissionError
+        return image(root,record,ref,thumb)
+

@@ -1,0 +1,27 @@
+[server]
+address = "127.0.0.1"
+headless = true
+enableXsrfProtection = true
+enableCORS = true
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "viewer"
+
+[theme]
+font = "sans serif"
+baseRadius = "0.8rem"
+
+[theme.light]
+primaryColor = "#087F78"
+backgroundColor = "#F5F8FC"
+textColor = "#112646"
+
+[theme.dark]
+primaryColor = "#087F78"
+backgroundColor = "#0A1322"
+textColor = "#EAF1FF"
