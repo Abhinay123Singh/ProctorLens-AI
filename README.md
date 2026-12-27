@@ -169,4 +169,6 @@ The next engineering priorities are hosted validation of the synthetic browser t
 
 ProctorLens AI's original project source is licensed under the GNU Affero General Public License, version 3 ([AGPL-3.0-only](LICENSE)). Copyright (c) 2026 Abhinay Singh and ProctorLens AI contributors. [Project notices](NOTICE) and [third-party acknowledgements](THIRD_PARTY_NOTICES.md) identify the upstream libraries and pretrained models, including Ultralytics YOLO11 and Google MediaPipe, which retain their own licence terms.
 
+The [historical v1.0.0 source release](https://github.com/Abhinay123Singh/ProctorLens-AI/tree/8c6a5af13491658d8422a925740f0cac4513d452) and its earlier source revisions are covered by the explicit AGPL-3.0 licensing grant in [NOTICE](NOTICE), subject to the copyright holders' rights and existing third-party terms. The original release tag remains unchanged.
+
 The hosted browser demonstration uses synthetic candidate identities and live, consented camera processing without saving images or recordings or accessing institutional records. It is educational portfolio software. Observations require human review, and labelled detection accuracy and hosted performance remain unverified. The cloud interface offers the corresponding source at the immutable deployed GitHub revision. See [Phase 14C](docs/phase14c.md) for release configuration.

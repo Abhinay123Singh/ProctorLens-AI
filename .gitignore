@@ -42,6 +42,25 @@ backups/
 *.dump
 *.dump.*
 
+# Private backup archives and certificate containers
+private-backups/
+*.bak
+*.bak.*
+*.backup
+*.backup.*
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.*
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.zst
+*.p12
+*.pfx
+
 # Legacy experimental snapshots
 *_pre_adaptive.py
 *_pre_gesture.py
