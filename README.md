@@ -157,3 +157,9 @@ The next engineering priorities are a consented, labeled evaluation of phone and
 **Abhinay Singh**
 
 [GitHub profile](https://github.com/Abhinay123Singh) · [Project repository](https://github.com/Abhinay123Singh/ProctorLens-AI) · [LinkedIn](https://www.linkedin.com/in/abhinaysingh-juet)
+
+## Licence and acknowledgements
+
+ProctorLens AI's original project source is licensed under the GNU Affero General Public License, version 3 ([AGPL-3.0-only](LICENSE)). Copyright (c) 2026 Abhinay Singh and ProctorLens AI contributors. [Project notices](NOTICE) and [third-party acknowledgements](THIRD_PARTY_NOTICES.md) identify the upstream libraries and pretrained models, including Ultralytics YOLO11 and Google MediaPipe, which retain their own licence terms.
+
+The [historical v1.0.0 source release](https://github.com/Abhinay123Singh/ProctorLens-AI/tree/8c6a5af13491658d8422a925740f0cac4513d452) and earlier reachable source revisions are covered by the explicit AGPL-3.0 grant in [NOTICE](NOTICE), subject to the copyright holders' rights and existing third-party terms. The original release tag remains unchanged.

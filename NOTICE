@@ -1,0 +1,22 @@
+ProctorLens AI
+Copyright (c) 2026 Abhinay Singh and ProctorLens AI contributors.
+
+Original project code is licensed under the GNU Affero General Public License,
+version 3 (AGPL-3.0-only). See LICENSE.
+
+Historical source release: the project's copyright holders hereby offer the
+original project material in v1.0.0, at commit
+8c6a5af13491658d8422a925740f0cac4513d452, and the earlier source revisions
+reachable from that commit, under AGPL-3.0-only, to the extent of their
+licensing rights. See LICENSE for the full terms. This grant supplements
+the unchanged historical source snapshots and does not relicense third-party
+material, grant rights held by anyone else, or alter the existing release tag.
+
+Third-party packages, pretrained weights, model bundles, codecs and other
+upstream components remain subject to their own copyright and licence terms.
+The project does not claim copyright in those components. Their upstream
+licences and notices apply. See THIRD_PARTY_NOTICES.md for attribution and
+provenance.
+
+The synthetic demonstration is provided for education and portfolio review.
+Its observations require human review and do not establish misconduct.
