@@ -1,145 +1,159 @@
 ﻿# ProctorLens AI
 
-ProctorLens AI (ExamGuard-AI) is a Windows workstation application for running scheduled examinations and reviewing webcam observations. When an examiner cannot watch every candidate continuously, the application records timestamped observations and optional evidence so a person can review the relevant context. The project aims to keep examination timing accurate, preserve review history and make evidence collection an explicit candidate choice.
+**Local computer vision for examination monitoring and human review.**
 
-## Roles and workflow
+![Python](https://img.shields.io/badge/Python-3.14.7-3776AB)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B)
+![OpenCV](https://img.shields.io/badge/OpenCV-vision-5C3EE8)
+![MediaPipe](https://img.shields.io/badge/MediaPipe-landmarks-0097A7)
+![YOLO11](https://img.shields.io/badge/YOLO11-phone%20detection-6935D3)
+![SQLite](https://img.shields.io/badge/SQLite-workspace-003B57)
 
-| Role | Workflow |
+## Contents
+
+[Overview](#overview) · [Architecture](#architecture) · [Setup and run](#setup-and-run) · [Reports and privacy](#reports-and-privacy) · [Verification and performance](#verification-and-performance) · [Screenshots](#screenshots) · [Deployment and roadmap](#deployment-and-roadmap) · [Author](#author)
+
+## Overview
+
+An examiner reviewing a recorded exam needs to know when a signal appeared, how long it lasted, and whether camera conditions made it unreliable. ProctorLens AI runs a host webcam monitor and turns its observations into a session timeline. An examiner can inspect the timing, model confidence, and any consented evidence, then record a review decision.
+
+| Implemented capability | What it supports |
 | --- | --- |
-| Administrator | Sets up the institution, manages accounts and candidates, schedules exams and can review any session. |
-| Examiner | Manages assigned work, reviews assigned sessions, records decisions and downloads reports. |
-| Candidate | Signs in, opens an assignment scheduled for today, confirms readiness and chooses whether to allow photos. Starts the exam on the workstation. |
+| Exam scheduling and role-scoped access | Administrators manage accounts and schedules. Examiners work with their assigned exams and sessions. Candidates see their own assignments. |
+| Adaptive camera monitoring | Face count, horizontal head and gaze estimates, hand context, and phone observations. Candidate calibration personalizes head and gaze baselines for the current run. |
+| Session timing and evidence | The countdown pauses during calibration. Session reports distinguish planned, active, paused, and elapsed time. Evidence capture is optional. |
+| Human review and reporting | Timeline episodes, Pending and Reviewed views, timestamped decisions and remarks, and PDF, XLSX, CSV, and JSON downloads. |
+| Synthetic demo | Explore the dashboard and practice review with in-memory sample data. |
 
-The webcam window shows the active countdown. Press **C** once and follow the calibration instructions. The countdown pauses during calibration and resumes when the attempt ends. The exam ends automatically at the time limit. To end early, press **Q**, release it, wait one second, then press **Q** again within five seconds.
+### Technology stack
 
-In **Review center**, select a session and use the **Pending** or **Reviewed** filter. The observation shows its latest saved remarks and reviewer. Saving a changed decision adds a new audit entry. **Reports** generates PDF, XLSX, CSV and JSON downloads with the current review information. The original session files remain intact. The upper-right Streamlit menu offers Light, Dark and System appearance.
+| Technology | Purpose |
+| --- | --- |
+| Python, Streamlit, pandas, Plotly | Application services, interactive dashboard, tables, and charts |
+| OpenCV, MediaPipe, NumPy | Webcam capture, frame processing, landmark inference, and geometry |
+| Ultralytics YOLO11 | CPU inference for phone candidates, with bounded alternate views |
+| SQLite and Argon2id | Local accounts, scheduling, audit records, and password hashing |
+| MySQL and PyMySQL | Optional completed-session and observation mirror |
+| Pillow, ReportLab, openpyxl | Evidence previews, PDF reports, and Excel workbooks |
+| unittest and Streamlit AppTest | Logic, integration, and dashboard regression checks |
 
 ## Architecture
 
-The dashboard uses Python, Streamlit, pandas and Plotly. OpenCV opens the host webcam and renders its window. MediaPipe supplies face and hand landmarks, and Ultralytics YOLO supplies phone observations. SQLite stores the local workspace, Argon2id hashes passwords, and PyMySQL provides the optional database mirror. ReportLab and openpyxl create in-memory PDF and XLSX downloads.
-
-~~~mermaid
+```mermaid
 flowchart LR
-    B[Browser] --> S[Streamlit dashboard]
-    S --> L[(SQLite workspace)]
-    S --> P[OpenCV monitor subprocess]
-    W[Host webcam] --> P
-    P --> L
-    P --> R[Local JSON and timeline CSV]
-    P --> E[Optional evidence JPEGs]
-    P --> M[(Optional MySQL mirror)]
-    R --> S
-    E --> S
-    M --> S
-    S --> X[PDF, XLSX, CSV and JSON downloads]
-~~~
+    Browser["Browser"] --> UI["Streamlit dashboard"]
+    UI --> Service["Authorization and workspace services"]
+    Service --> DB[("SQLite workspace")]
+    Service --> Monitor["OpenCV monitor subprocess"]
+    Camera["Webcam attached to host"] --> Monitor
+    Monitor --> DB
+    Monitor --> Files["Local JSON, CSV, and optional JPEGs"]
+    Monitor -.-> SQL[("Optional MySQL mirror")]
+    Files --> Service
+    SQL -.-> Service
+    Service --> UI
+```
 
-~~~mermaid
-flowchart TD
-    A[Check webcam and authorize assignment] --> B[Read webcam frames]
-    B --> C{Calibrating?}
-    C -- Yes --> D[Pause active clock and sample landmarks]
-    D --> B
-    C -- No --> E[Track face, hands and possible phones]
-    E --> F[Measure and group observations]
-    F --> G{Photos permitted and capture eligible?}
-    G -- Yes --> H[Save local evidence]
-    G -- No --> I[Keep observation only]
-    H --> J{Session ended?}
-    I --> J
-    J -- No --> B
-    J -- Yes --> K[Finalize and make available for human review]
-~~~
+A candidate signs in and starts an assignment scheduled for today. Streamlit validates the assignment and passes a launch request to an OpenCV process on the same machine. Camera frames feed face and hand landmark models and a single YOLO worker. Geometry checks, smoothing, and temporal confirmation convert frame signals into observations. Finalization records session metadata and grouped episodes. The assigned examiner or an administrator can then review and export the authorized session.
 
-### Storage
+```text
+dashboard.py, dashboard_ui/    Streamlit entry point and views
+services/                      Access, persistence, and report services
+test_combined_phone.py         Active OpenCV monitor entry point
+personal_calibration.py        Head and gaze calibration
+phone_detection.py             Asynchronous phone inference
+review_engine.py               Episode aggregation and review priorities
+session_analytics.py           Event timing, metrics, and raw exports
+database.py, verify_mysql.py   Optional MySQL adapter and validation
+setup_admin.py                 Local schema and administrator setup
+test_*.py                      Automated suites and manual experiments
+docs/                          Architecture, evidence, and project history
+```
 
-- **SQLite** in `.proctorlens/workspace.sqlite3` owns accounts, candidate profiles, assignments, authenticated runs, consent, evidence links and reviews.
-- **Local session files** in `reports/` hold the measurements, calibration attempts, raw observations and grouped review timeline. New runs use a local UUID. New raw timestamps use UTC. The dashboard and presentation exports convert aware values to `Asia/Kolkata` by default. Naive legacy values keep their recorded wall clock.
-- **MySQL** optionally mirrors completed runs into the existing InnoDB `exam_sessions` and `exam_events` tables. MySQL generates its own numeric session key. It writes the session and observations in a single transaction. Local session detail records whether MySQL committed, was unavailable, or was disabled. SQLite remains the authority for access and review.
-- Session detail and exports distinguish planned examination, active time, calibration pause and total elapsed time. Old reports without pause measurements show active time as unavailable. CSV carries `session_started_at` and `event_started_at` separately and retains the legacy `started_at` session field.
+[Architecture](docs/architecture.md) · [Role and data workflows](docs/workflows.md) · [Computer vision pipeline](docs/ai-pipeline.md) · [Database reference](docs/database.md) · [Development history](docs/development-phases.md) · [Interview guide](docs/interview-guide.md)
 
-### Project layout
+## Setup and run
 
-~~~text
-dashboard.py                  Streamlit entry point
-dashboard_ui/                 Dashboard pages and theme
-services/                     Access, workspace, report and evidence services
-test_combined_phone.py        OpenCV monitor entry point
-database.py, verify_mysql.py  Optional MySQL adapter and validation command
-setup_admin.py                Administrator setup and SQLite migration
-models/                       Local MediaPipe model assets
-test_phase*.py                Focused phase regression suites
-reports/, evidence/           Private generated output
-docs/phase11.md               Verification notes and storage inventory
-~~~
+Clone or open the project checkout and run commands from its root. The verified workstation used Python 3.14.7 and Streamlit 1.69.0. Full monitoring requires a Windows desktop session, a webcam, writable local storage, and the following model files.
 
-## Install and run on Windows
+- `models/face_landmarker.task` and `models/hand_landmarker.task` from the MediaPipe model distributions
+- `yolo11n.pt` in the repository root from the Ultralytics model distribution. The benchmark also uses `yolo11s.pt`.
 
-Use the existing environment if it is already working. Phase 11 was checked with Python 3.14.7 and Streamlit 1.69.0.
+### Windows workstation
 
-**PowerShell**
-
-~~~powershell
+```powershell
 python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe setup_admin.py --migrate
 .\venv\Scripts\python.exe setup_admin.py
 $env:PL_LOCAL = '1'
 .\venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1
-~~~
+```
 
-**Git Bash**
+Run the interactive administrator command only for a new workspace. It asks for the institution, administrator email, and a password. Existing workspaces can sign in with their existing administrator account. In Git Bash on Windows, activate the environment with `source venv/Scripts/activate`, use `python` in place of the explicit executable path, and set `export PL_LOCAL=1`.
 
-~~~bash
-python -m venv venv
-source venv/Scripts/activate
-python -m pip install -r requirements.txt
-python setup_admin.py --migrate
-python setup_admin.py
-export PL_LOCAL=1
-python -m streamlit run dashboard.py --server.address 127.0.0.1
-~~~
+Open `http://127.0.0.1:8501`. Create an examiner, add or register a candidate, and schedule an exam for today. Sign in as that candidate, confirm readiness, and select a photo consent option. In the OpenCV window, press **C** once and look at the center during the ten-second calibration. The exam ends at its active time limit. To end early, press **Q**, release it, wait one second, and press **Q** again within five seconds. Sign in as the assigned examiner or administrator to review the completed session.
 
-Run the interactive administrator command once for a new workspace. For an existing workspace, use its existing administrator account. Open `http://127.0.0.1:8501` and keep the Streamlit process on the workstation that has the webcam. Obtain the MediaPipe `face_landmarker.task` and `hand_landmarker.task` models from their official model downloads and place them in `models/`. The configured phone model uses `yolo11n.pt` in the project root. Obtain approved local copies before running offline.
+### Linux synthetic demo
 
-### Environment
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dashboard.txt
+PL_LOCAL=0 python -m streamlit run dashboard.py --server.address 127.0.0.1
+```
 
-`.env.example` documents settings. Set them in the process environment before starting Streamlit. The application does not load a dotenv file automatically.
+Open `http://127.0.0.1:8501` and choose **Explore Demo**. This is the Linux setup path for the synthetic dashboard. The authenticated monitor explicitly uses the Windows DirectShow backend. Linux webcam operation has not been verified.
 
-| Variable | Value |
+### Environment and database setup
+
+Set variables in the launching process. [The environment template](.env.example) lists settings and contains blank database credentials. The application does not load a dotenv file automatically.
+
+| Variable | Meaning |
 | --- | --- |
-| `PL_LOCAL` | `1` for the authenticated loopback workstation, `0` for synthetic demo mode. |
-| `PL_TIMEZONE` | IANA timezone for presentation, default `Asia/Kolkata`. |
-| `PL_DB_HOST`, `PL_DB_PORT` | MySQL address and port, defaults `127.0.0.1` and `3306`. |
+| `PL_LOCAL` | Set to `1` for authenticated loopback mode or `0` for the demo. |
+| `PL_TIMEZONE` | Display timezone, default `Asia/Kolkata`. |
+| `PL_DB_HOST`, `PL_DB_PORT` | Optional MySQL endpoint, defaults `127.0.0.1` and `3306`. |
 | `PL_DB_NAME` | Existing MySQL schema, default `examguard_db`. |
-| `PL_DB_USER`, `PL_DB_PASSWORD` | Optional application database credentials. Supply both to enable the mirror. |
+| `PL_DB_USER`, `PL_DB_PASSWORD` | Set both to enable the optional mirror. Supply them through the process environment. |
 
-Use an existing limited-privilege MySQL account with SELECT, INSERT and UPDATE on the two application tables. Load its password from your secret store or enter it in a shell prompt. In PowerShell, for example:
+SQLite initializes through the administrator setup. For MySQL, provision the existing `exam_sessions` and `exam_events` schema separately and use a limited-privilege application account. Run `python verify_mysql.py` with credentials loaded to check the schema without writing rows. For the optional rollback check, point `PL_DB_NAME` at a dedicated existing test schema and run `python verify_mysql.py --rollback-check examguard_test`. See [database setup and validation](docs/database.md#mysql-validation).
 
-~~~powershell
-$mysqlCredential = Get-Credential -Message 'MySQL application credentials'
-$env:PL_DB_USER = $mysqlCredential.UserName
-$env:PL_DB_PASSWORD = $mysqlCredential.GetNetworkCredential().Password
-.\venv\Scripts\python.exe verify_mysql.py
-~~~
+## Reports and privacy
 
-The default command checks connectivity and schema without writing any rows. For an existing dedicated test schema with the same table definitions, set `PL_DB_NAME` to that schema and run `python verify_mysql.py --rollback-check examguard_test`. It checks a synthetic session and observation then rolls back. MySQL can still advance its auto-increment counters. Run the write check only against the dedicated test schema. This project includes no MySQL schema reset or provisioning command.
+- SQLite stores workspace state and review decisions. Local JSON and CSV store session measurements and timelines. MySQL can mirror completed sessions and observations in a transaction.
+- PDF summarizes the session and review audit. XLSX includes session, observations, reviews, and analytics sheets. CSV provides one row per timeline episode with distinct session and event timestamps. JSON exports the authorized session view.
+- Passwords are hashed with Argon2id. The local workspace requires an authenticated loopback request and service-level role checks. Keep the workstation and its backups private.
+- **No photos** still permits observations and prevents automatic capture. With consent, authorized reviewers can view eligible linked evidence and explicitly include adjusted previews in a PDF. Reports can contain personal information. Retention and deletion require a local operating policy.
+- Movement, face absence, and model outputs can all have benign causes. Observations support human review and do not establish misconduct.
 
-## Testing and deployment
+## Verification and performance
 
-~~~bash
+```bash
 python -B -m unittest test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
 python -m pip check
-~~~
+```
 
-The selected suite passed 82 tests with zero failures or skips. It uses temporary fixtures and simulated camera and MySQL paths. Several other `test_*.py` files are interactive hardware scripts. See [the Phase 11 verification record](docs/phase11.md) for live checks and remaining limitations.
+Phase 11 recorded **82 tests passed, zero failures or skips**, and no broken package requirements. The camera and MySQL paths in those tests used simulated hardware and driver responses. A separate manual workstation run recorded **13.96 webcam FPS**, **99.30 ms mean phone inference latency**, and **zero recorded frame interruptions**. These are measurements from one run. Labeled model-accuracy results and an authenticated live MySQL check remain unverified. See [test coverage and reproducible benchmark commands](docs/testing.md).
 
-| Deployment | Support |
+## Screenshots
+
+![ProctorLens AI landing page with illustrated examination review](docs/phase8/home.png)
+
+[Desktop synthetic overview](docs/phase8/overview.png) · [Mobile synthetic overview](docs/phase8/mobile.png) · [Full gallery and pending views](docs/screenshots.md)
+
+## Deployment and roadmap
+
+| Mode | Current scope |
 | --- | --- |
-| Local workstation | Use the commands above, a Windows desktop session, a local webcam and model files. Preserve `.proctorlens/`, `reports/` and `evidence/` on writable private storage. |
-| Public dashboard demonstration | Publish a clean source copy with `requirements-dashboard.txt`, set `PL_LOCAL=0`, and run `python -m streamlit run dashboard.py --server.address 0.0.0.0 --server.port 8501` behind the hosting platform’s HTTPS endpoint. The demo uses synthetic in-memory records and needs no webcam, models, database or private data. |
-| Remote candidate monitoring | Requires a separate browser camera integration, permission handling and end-to-end privacy and timing validation. The existing OpenCV path opens a camera on the Streamlit host. |
+| Windows workstation | Local Chrome or another modern browser, a physical webcam on the host, and private persistent storage for the SQLite database, reports, and evidence. |
+| Hosted dashboard demonstration | Use a clean source checkout and `requirements-dashboard.txt`. Set `PL_LOCAL=0` and run `python -m streamlit run dashboard.py --server.address 0.0.0.0 --server.port 8501` behind the host's HTTPS endpoint. Use synthetic data only. |
+| Remote candidate monitoring | The current monitor opens the Streamlit host's camera. A remote candidate camera requires a separately implemented and tested browser capture path. |
 
-Keep reports, images, workspace databases and server credentials private. Back up local data before migrations and use filesystem permissions appropriate for the workstation. Choosing **No photos** still permits observations and prevents automatic photo capture. For sessions with consent, authorized reviewers can access linked originals and can explicitly include labeled previews in a PDF. Reports can contain candidate details and review remarks.
+The next engineering priorities are a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for local evidence. A browser-camera prototype would require permission handling, a transport design, and end-to-end timing and privacy validation. The current implementation is a portfolio workstation application and synthetic demo.
 
-Tracking depends on lighting, framing, camera access and inference speed. Low-confidence phone matches need visual verification. Finger movement provides context and face absence indicates monitoring quality. AI observations support human assessment and never trigger automatic penalties.
+## Author
+
+**Abhinay Singh**
+
+[GitHub profile](https://github.com/Abhinay123Singh) · [Project repository](https://github.com/Abhinay123Singh/ProctorLens-AI) · [LinkedIn](https://www.linkedin.com/in/abhinaysingh-juet)

@@ -1,0 +1,88 @@
+﻿# System architecture
+
+The local workstation starts at [`dashboard.py`](../dashboard.py). The dashboard serves one institution per workspace. Mode selection occurs before workspace data loads. The authenticated path requires local mode, a loopback bind, and a matching local browser origin. The demo builds synthetic sessions in memory.
+
+## System components
+
+```mermaid
+flowchart TB
+    Browser["Browser"] --> Dashboard["dashboard.py and dashboard_ui"]
+    Dashboard --> Access{"Local access checks"}
+    Access -- "Demo" --> Demo["Synthetic fixtures and in-memory practice"]
+    Access -- "Local sign-in" --> Portal["Portal and registry services"]
+    Portal --> SQLite[("SQLite workspace")]
+    Portal --> Reports["Report loader and latest review projection"]
+    Portal --> Launch["Monitor launcher"]
+    Launch --> Child["OpenCV monitor subprocess"]
+    Host["Host webcam"] --> Child
+    Child --> Vision["MediaPipe, geometry, and YOLO worker"]
+    Vision --> Analytics["Session analytics and episode aggregation"]
+    Vision --> Capture["Optional evidence writer"]
+    Analytics --> Raw["Review JSON and timeline CSV"]
+    Analytics --> SQLite
+    Analytics -.-> Mirror[("Optional MySQL mirror")]
+    Capture --> JPEG["Session JPEGs"]
+    Raw --> Reports
+    Mirror -. "Administrator read" .-> Reports
+    JPEG --> Evidence["Authorized evidence resolver"]
+    Portal --> Evidence
+    Reports --> Export["PDF, XLSX, CSV, and JSON download"]
+    Evidence -. "Opt-in PDF previews" .-> Export
+```
+
+| Layer | Responsibility |
+| --- | --- |
+| UI | `dashboard_ui/landing.py`, `accounts.py`, `overview.py`, and `sessions.py` present role-specific actions, metrics, reviews, and exports. |
+| Access and scope | [`access.py`](../services/access.py) checks the local request. [`portal.py`](../services/portal.py) validates tickets, roles, and assignment scope. |
+| Process boundary | [`monitor.py`](../services/monitor.py) launches the child without a shell, sends the request through stdin, and uses a local file lock to serialize camera access. The child revalidates the request. |
+| Data boundary | The SQLite workspace owns identities and permissions. The raw reports hold measurements. Evidence resolution checks consent, authorization, and session references. The optional MySQL mirror uses a separate numeric ID. |
+| Rendering | [`data_service.py`](../services/data_service.py) loads and normalizes records and folds the audit into the display model. [`report_service.py`](../services/report_service.py) builds downloads in memory. |
+
+[`app.py`](../app.py) is an earlier Streamlit shell with placeholder camera controls. [`main.py`](../main.py) runs an early standalone face-count path. [`video_processor.py`](../video_processor.py) contains an experimental WebRTC processor and is outside the active dashboard execution path and its declared dependencies.
+
+## Database entity relationships
+
+Solid edges correspond to relationships declared in the SQLite schema. The review edges are logical string references. MySQL's tables are separate from SQLite. The adapter joins them by its numeric session ID, and a new mirrored local report stores its remote ID and server/schema identity.
+
+```mermaid
+erDiagram
+    INSTITUTION ||--o{ ACCOUNTS : contains
+    INSTITUTION ||--o{ ROSTER : contains
+    INSTITUTION ||--o{ SCHEDULE : contains
+    CANDIDATES o|--o| ACCOUNTS : links
+    CANDIDATES ||--o| ROSTER : identifies
+    ACCOUNTS o|--o{ ROSTER : owns
+    ACCOUNTS ||--o{ TICKETS : authenticates
+    ACCOUNTS ||--o{ SCHEDULE : examines
+    SCHEDULE ||--|{ ASSIGNMENTS : groups
+    ROSTER ||--o{ ASSIGNMENTS : receives
+    ASSIGNMENTS ||--o| RUNS : starts
+    EXAMS ||--o| RUNS : snapshots
+    RUNS ||--o{ CAPTURES : references
+    EXAMS o|..o{ REVIEWS : logical_session
+    ACCOUNTS o|..o{ REVIEWS : logical_reviewer
+    MYSQL_EXAM_SESSIONS ||..o{ MYSQL_EXAM_EVENTS : joins_by_session_id
+```
+
+`attempts` is intentionally independent so failed sign-ins can be counted before an account is resolved. Review episode IDs point into a report timeline. [Database reference](database.md)
+
+## Local and cloud deployment
+
+```mermaid
+flowchart LR
+    subgraph Workstation["Windows workstation"]
+        LB["Local browser"] --> LD["Loopback Streamlit"]
+        LD --> CV["DirectShow and OpenCV child"]
+        W["Physical webcam"] --> CV
+        LD --> Storage["Private SQLite, reports, and evidence"]
+        CV --> Storage
+        CV -.-> DB[("Optional MySQL")]
+    end
+    subgraph Demo["Hosted synthetic demo"]
+        V["Remote visitor"] --> HTTPS["Hosting HTTPS endpoint"]
+        HTTPS --> SD["Streamlit with PL_LOCAL=0"]
+        SD --> Sample["Synthetic sessions in memory"]
+    end
+```
+
+Cloud hosting can serve the demo. The active camera path stays on the Windows workstation. A remote-browser capture design is future work and would need an integrated permission, transport, security, and failure-handling model.

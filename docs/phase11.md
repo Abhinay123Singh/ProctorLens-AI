@@ -47,6 +47,6 @@ Keep the raw review JSON and timeline, the workspace database, and any reference
 
 ## GitHub readiness
 
-The local source folder contains `.gitignore` and `.github/` but has no Git metadata. The work verified representative ignore rules in a temporary Git repository. The active MySQL adapter and `.env.example` are eligible for tracking. Private databases, evidence, reports, local backups, secrets, virtual environments and downloadable models are ignored.
+The Phase 11 verification took place before Git metadata was available in that workspace. That work verified representative ignore rules in a temporary Git repository. In the current checkout, the active MySQL adapter and `.env.example` are tracked. Private databases, evidence, reports, local backups, secrets, virtual environments and downloadable models are ignored.
 
 In a real checkout, use `git ls-files -ci --exclude-standard` to locate tracked files now covered by the ignore rules. Review history separately for past credential or data exposure. If credentials were published, revoke or rotate them and coordinate any history cleanup with the repository owner. Keep originals in the private workspace. Phase 11 did not publish the repository or deploy any data.
