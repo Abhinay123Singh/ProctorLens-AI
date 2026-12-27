@@ -7,3 +7,7 @@ fileWatcherType = "none"
 
 [browser]
 gatherUsageStats = false
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "viewer"

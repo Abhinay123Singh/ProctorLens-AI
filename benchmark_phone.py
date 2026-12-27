@@ -38,12 +38,47 @@ def negatives(folder):
         yield "synthetic-" + name, frame
 
 
+def check_phone_images(paths):
+    """Check positive photos with the desktop model, frame size and thresholds."""
+    from phone_detection import PhoneDetector
+
+    detector = PhoneDetector("n", 416, higher=640)
+    try:
+        label = detector.model.names[67]
+        if label != "cell phone":
+            raise ValueError(f"YOLO11n class 67 is {label!r}, expected 'cell phone'")
+        print(f"{detector.model_name} class 67: {label}")
+        all_strong = True
+        for path in paths:
+            image = cv2.imread(str(path))
+            if image is None:
+                raise ValueError(f"Cannot read phone image: {path}")
+            frame = cv2.resize(cv2.flip(image, 1), (640, 480))
+            detector._retry = None
+            scores = []
+            for cycle in (1, 3, 6, 9):
+                boxes, _ = detector._infer(frame, cycle, None)
+                scores.extend(score for _, score in boxes)
+            best = max(scores, default=0.0)
+            strong = best >= detector.confirm_threshold
+            all_strong = all_strong and strong
+            print(f"{path.name}: best class-67 confidence {best:.3f}, "
+                  f"strong still-image candidate: {strong}")
+        return all_strong
+    finally:
+        detector.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negatives", type=Path)
     parser.add_argument("--pipeline", action="store_true",
                         help="Exercise 24 V3 samples per negative image at n/640")
+    parser.add_argument("--phone-image", action="append", type=Path, metavar="PATH",
+                        help="Check a known positive still photo through the desktop inference path")
     args = parser.parse_args()
+    if args.phone_image:
+        raise SystemExit(0 if check_phone_images(args.phone_image) else 1)
     images = list(negatives(args.negatives))
     if not images:
         parser.error("No negative images found")

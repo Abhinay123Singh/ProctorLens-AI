@@ -81,23 +81,28 @@ def login(root,email,password):
     with registry.connection(root) as db:
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
-        rate = db.execute("SELECT * FROM attempts WHERE email=?", (email,)).fetchone()
+        user = db.execute("SELECT * FROM accounts WHERE email=? AND enabled=1",(email,)).fetchone()
+        # Invalid identities share one bucket to bound Argon2 work and attempts storage.
+        rate_key = email if user else ""
+        rate = db.execute("SELECT * FROM attempts WHERE email=?", (rate_key,)).fetchone()
         if rate and now-rate["since"]<900 and rate["failures"]>=5:
             raise ValueError("Too many attempts. Try again after 15 minutes.")
-        user = db.execute("SELECT * FROM accounts WHERE email=? AND enabled=1",(email,)).fetchone()
         try:
             valid = HASH.verify(user["digest"] if user else DUMMY,password[:257])
         except VerificationError:
             valid = False
         if valid and user:
+            if HASH.check_needs_rehash(user["digest"]):
+                db.execute("UPDATE accounts SET digest=? WHERE email=?", (HASH.hash(password), email))
             token = secrets.token_urlsafe(32)
+            db.execute("DELETE FROM tickets WHERE expires<=? OR idle<=?", (now, now))
             db.execute("INSERT INTO tickets VALUES(?,?,?,?)",(digest(token),email,now+28800,now+1800))
-            db.execute("UPDATE attempts SET failures=0,since=? WHERE email=?",(now,email))
+            db.execute("DELETE FROM attempts WHERE email=? OR since<=?", (email, now-900))
             return token
         fresh = not rate or now-rate["since"]>=900
         db.execute("""INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(email)
                    DO UPDATE SET since=excluded.since, failures=excluded.failures""",
-                   (email,now if fresh else rate["since"],1 if fresh else rate["failures"]+1))
+                   (rate_key,now if fresh else rate["since"],1 if fresh else rate["failures"]+1))
     raise ValueError("Sign-in failed. Check your email and password.")
 
 def logout(root,token):

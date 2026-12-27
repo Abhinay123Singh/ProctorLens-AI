@@ -87,6 +87,16 @@ class BrowserWebcamTests(unittest.TestCase):
         self.hands.close.assert_called_once()
         self.assertFalse(self.processor().status()["ended"])
 
+    def test_oversize_frame_is_rejected_before_color_conversion(self):
+        processor = self.processor()
+        frame = MagicMock(width=1921, height=1080, pts=None, time_base=None)
+        preview = processor.recv(frame)
+        frame.to_ndarray.assert_not_called()
+        self.assertEqual((preview.width, preview.height), (1120, 480))
+        self.assertTrue(processor.status()["ended"])
+        self.assertFalse(processor.status()["started"])
+        self.assertIn("supported resolution", processor.status()["error"])
+
     def test_full_frame_pipeline_and_analytics(self):
         processor = self.processor()
         result = asyncio.run(processor.recv_queued([self.frame(10), self.frame(100, pts=2)]))[0]

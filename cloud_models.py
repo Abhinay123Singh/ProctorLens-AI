@@ -3,10 +3,13 @@ import hashlib
 import logging
 import os
 from functools import cache
+from http.client import HTTPException
 from pathlib import Path
 import tempfile
+from threading import Lock
 import time
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 # SHA-256 values and sizes match the existing workstation artifacts.
@@ -31,6 +34,24 @@ MIRRORS = {
     ),
 }
 logger = logging.getLogger(__name__)
+_provision_lock = Lock()
+
+
+def _require_https(url):
+    address = urlsplit(url)
+    if address.scheme != "https" or not address.hostname or address.username is not None:
+        raise ModelUnavailable("Model sources and redirects must use HTTPS without user credentials")
+
+
+class HTTPSRedirects(HTTPRedirectHandler):
+    max_redirections = 5
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        _require_https(newurl)
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+urlopen = build_opener(HTTPSRedirects()).open
 
 
 def configure_runtime():
@@ -39,6 +60,17 @@ def configure_runtime():
         os.environ[name] = "2"
     os.environ["YOLO_AUTOINSTALL"] = "False"
     os.environ["YOLO_OFFLINE"] = "True"
+
+
+def phone_interval():
+    """Allow a deployment to reduce YOLO sampling under CPU pressure."""
+    try:
+        seconds = float(os.getenv("PL_CLOUD_PHONE_INTERVAL_SECONDS", "0.3"))
+    except ValueError:
+        seconds = 0.0
+    if not 0.3 <= seconds <= 2.0:
+        raise ValueError("PL_CLOUD_PHONE_INTERVAL_SECONDS must be between 0.3 and 2")
+    return seconds
 
 
 class ModelUnavailable(RuntimeError):
@@ -52,6 +84,7 @@ def model_cache():
 
 
 def _download(path, url, size, checksum):
+    _require_https(url)
     digest = hashlib.sha256()
     received = 0
     deadline = time.monotonic() + 60
@@ -60,7 +93,7 @@ def _download(path, url, size, checksum):
     try:
         request = Request(url, headers={"User-Agent": "ProctorLens-model-provisioning"})
         with urlopen(request, timeout=15) as response, temporary.open("wb") as output:
-            while chunk := response.read(65536):
+            while chunk := response.read1(65536):
                 received += len(chunk)
                 if received > size or time.monotonic() > deadline:
                     raise ModelUnavailable("Model download exceeded its size or time limit")
@@ -75,8 +108,13 @@ def _download(path, url, size, checksum):
 
 def ensure_models(root):
     """Validate cached files, download missing ones atomically, and fail closed."""
+    with _provision_lock:
+        _ensure_models(Path(root))
+
+
+def _ensure_models(root):
     for relative, (url, size, checksum) in MODELS.items():
-        path = Path(root) / relative
+        path = root / relative
         try:
             if path.exists():
                 with path.open("rb") as existing:
@@ -89,14 +127,15 @@ def ensure_models(root):
                 logger.info("Cloud model %s verified from cache", relative)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            sources = (url, *MIRRORS.get(relative, ()))
+            mirrors = MIRRORS.get(relative, ())
+            sources = (url, *mirrors) if mirrors else (url, url)
             for index, source in enumerate(sources, start=1):
                 try:
                     _download(path, source, size, checksum)
-                except (OSError, ValueError, ModelUnavailable) as error:
+                except (OSError, HTTPException, ValueError, ModelUnavailable) as error:
                     logger.warning("Cloud model %s source %d failed (%s, HTTP status %s)",
                                    relative, index, type(error).__name__, getattr(error, "code", None))
-                    if index == len(sources):
+                    if index == len(sources) or (not mirrors and isinstance(error, (ModelUnavailable, ValueError))):
                         raise ModelUnavailable(f"Model {relative} is unavailable. Retry model preparation.") from error
                 else:
                     logger.info("Cloud model %s downloaded and verified from source %d", relative, index)

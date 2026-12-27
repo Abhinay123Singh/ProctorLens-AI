@@ -1,33 +1,19 @@
 {
-  "name": "Python 3",
-  // Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
-  "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "name": "ProctorLens AI (Python 3.12)",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "postCreateCommand": "sudo apt-get update && xargs -r sudo apt-get install -y --no-install-recommends < packages.txt && python -m pip install --only-binary=:all: -r cloud/requirements.txt",
   "customizations": {
     "codespaces": {
-      "openFiles": [
-        "README.md",
-        "cloud/app.py"
-      ]
+      "openFiles": ["README.md", "cloud/app.py"]
     },
     "vscode": {
-      "settings": {},
-      "extensions": [
-        "ms-python.python",
-        "ms-python.vscode-pylance"
-      ]
+      "extensions": ["ms-python.python", "ms-python.vscode-pylance"]
     }
-  },
-  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f requirements.txt ] && pip3 install --user -r requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
-  "postAttachCommand": {
-    "server": "streamlit run cloud/app.py --server.enableCORS false --server.enableXsrfProtection false"
   },
   "portsAttributes": {
     "8501": {
-      "label": "Application",
-      "onAutoForward": "openPreview"
+      "label": "Synthetic ProctorLens browser trial",
+      "onAutoForward": "notify"
     }
-  },
-  "forwardPorts": [
-    8501
-  ]
+  }
 }

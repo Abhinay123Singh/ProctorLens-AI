@@ -1,4 +1,5 @@
 """Synthetic detection, model provisioning and cloud configuration regressions."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
 
 import numpy as np
 
@@ -92,6 +94,28 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual((self.root / "models/test.task").read_bytes(), self.payload)
         self.assertFalse(list(self.root.rglob("*.part")))
 
+    def test_concurrent_startups_publish_one_verified_download(self):
+        with patch("cloud_models.urlopen", return_value=io.BytesIO(self.payload)) as download:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                jobs = [pool.submit(cloud_models.ensure_models, self.root) for _ in range(4)]
+                for job in jobs:
+                    job.result(timeout=3)
+        download.assert_called_once()
+        self.assertEqual((self.root / "models/test.task").read_bytes(), self.payload)
+        self.assertFalse(list(self.root.rglob("*.part")))
+
+    def test_transient_model_transport_failure_gets_one_retry(self):
+        with patch("cloud_models.urlopen", side_effect=[TimeoutError(), io.BytesIO(self.payload)]) as download:
+            cloud_models.ensure_models(self.root)
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual((self.root / "models/test.task").read_bytes(), self.payload)
+
+    def test_download_refuses_redirect_to_cleartext(self):
+        request = Request("https://example.invalid/model")
+        with self.assertRaisesRegex(cloud_models.ModelUnavailable, "HTTPS"):
+            cloud_models.HTTPSRedirects().redirect_request(
+                request, None, 302, "Found", {}, "http://example.invalid/model")
+
     def test_bad_download_and_network_failure_leave_no_artifact(self):
         for response in (io.BytesIO(b"x" * len(self.payload)), io.BytesIO(self.payload + b"x")):
             with patch("cloud_models.urlopen", return_value=response):
@@ -128,6 +152,14 @@ class ProvisioningTests(unittest.TestCase):
 
 
 class CloudConfigurationTests(unittest.TestCase):
+    def test_cloud_phone_interval_is_bounded(self):
+        with patch.dict(os.environ, PL_CLOUD_PHONE_INTERVAL_SECONDS="0.8"):
+            self.assertEqual(cloud_models.phone_interval(), 0.8)
+        for invalid in ("nan", "inf", "0.01", "20", "string"):
+            with patch.dict(os.environ, PL_CLOUD_PHONE_INTERVAL_SECONDS=invalid):
+                with self.assertRaisesRegex(ValueError, "0.3 and 2"):
+                    cloud_models.phone_interval()
+
     def test_linux_loader_diagnostics_keep_identifiers_and_omit_private_paths(self):
         private = "/private-user/token-123"
         examples = {

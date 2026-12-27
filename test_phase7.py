@@ -211,9 +211,48 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(saved["evidence"], row["evidence"])
             self.assertEqual(float(saved["duration"]), row["duration"])
 
-    def simulate_combined_session(self, visibility=None):
+    def test_desktop_q_releases_camera_and_allows_a_new_attempt(self):
+        from services.monitor import busy
+
+        first, _ = self.simulate_combined_session(keys=(ord("q"),))
+        self.assertEqual(first["end_reason"], "Ended by user")
+        self.assertFalse(busy(self.root))
+        second, _ = self.simulate_combined_session(keys=(ord("Q"),))
+        self.assertEqual(second["end_reason"], "Ended by user")
+        self.assertNotEqual(first["session_id"], second["session_id"])
+
+    def test_desktop_window_exception_releases_camera_and_lock(self):
+        from services.monitor import busy
+
+        report, _ = self.simulate_combined_session(window_error=RuntimeError("Synthetic display failure"))
+        self.assertEqual(report["end_reason"], "Monitoring error")
+        self.assertFalse(busy(self.root))
+
+    def test_desktop_lock_blocks_a_second_monitor_before_hardware(self):
+        import test_combined_phone
+        from services.monitor import acquire
+
+        handle = acquire(self.root)
+        self.assertIsNotNone(handle)
+        with handle, patch.object(test_combined_phone, "__file__", str(self.root / "test_combined_phone.py")), \
+                patch.object(test_combined_phone, "monitor") as monitor:
+            with self.assertRaisesRegex(SystemExit, "already running"):
+                test_combined_phone.run_monitor()
+        monitor.assert_not_called()
+
+    def test_loading_the_desktop_entry_point_does_not_open_the_camera(self):
+        script = Path(__file__).with_name("test_combined_phone.py")
+        with patch("cv2.VideoCapture", side_effect=AssertionError("Host camera")) as camera, \
+                patch("services.monitor.acquire", side_effect=AssertionError("Camera lock")) as acquire:
+            runpy.run_path(str(script))
+        camera.assert_not_called()
+        acquire.assert_not_called()
+
+    def simulate_combined_session(self, visibility=None, keys=(), window_error=None):
         script = self.root / "test_combined_phone.py"
         script.write_bytes(Path(__file__).with_name(script.name).read_bytes())
+        reports = self.root / "reports"
+        prior_reports = set(reports.glob("review_summary_*.json"))
         camera = MagicMock()
         camera.read.side_effect = [(True, self.img), (True, self.img * 2), (False, None)]
         db = MagicMock()
@@ -231,12 +270,14 @@ class EvidenceTests(unittest.TestCase):
         d.check_interval = 0
         d._infer = lambda *args: ([([5, 6, 30, 50], .72)], 8)
 
+        keypresses = iter(keys)
+
         def wait(_):
             # Make the first result available before the second fake camera read.
             if d._job:
                 d._job.result(timeout=2)
             time.sleep(.01)
-            return 0
+            return next(keypresses, 0)
 
         with ExitStack() as stack:
             stack.enter_context(chdir(self.root))
@@ -250,12 +291,20 @@ class EvidenceTests(unittest.TestCase):
             stack.enter_context(patch("cv2.VideoCapture", return_value=camera))
             stack.enter_context(patch("cv2.waitKey", side_effect=wait))
             stack.enter_context(patch("cv2.getWindowProperty", side_effect=visibility, return_value=1))
-            for method in ("namedWindow", "resizeWindow", "imshow", "destroyAllWindows"):
+            for method in ("namedWindow", "resizeWindow"):
                 stack.enter_context(patch("cv2." + method))
-            runpy.run_path(str(script))
+            stack.enter_context(patch("cv2.imshow", side_effect=window_error))
+            destroy_windows = stack.enter_context(patch("cv2.destroyAllWindows"))
+            if window_error is None:
+                runpy.run_path(str(script), run_name="__main__")
+            else:
+                with self.assertRaises(type(window_error)) as raised:
+                    runpy.run_path(str(script), run_name="__main__")
+                self.assertIs(raised.exception, window_error)
             camera.release.assert_called_once()
+            destroy_windows.assert_called_once()
             hands.close.assert_called_once()
             vision.FaceLandmarker.create_from_options.return_value.close.assert_called_once()
-        reports = self.root / "reports"
-        return json.loads(next(reports.glob("review_summary_*.json")).read_text()), db
+        written, = set(reports.glob("review_summary_*.json")) - prior_reports
+        return json.loads(written.read_text()), db
 

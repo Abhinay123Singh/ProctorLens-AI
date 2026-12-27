@@ -3,6 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import json
 import secrets
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -40,6 +41,28 @@ class PortalTests(unittest.TestCase):
                 p.login(self.root,self.email,"wrong")
         with self.assertRaisesRegex(ValueError,"attempts"):
             p.login(self.root,self.email,self.pw)
+
+    def test_unknown_login_attempts_share_one_bounded_bucket(self):
+        for number in range(5):
+            with self.assertRaisesRegex(ValueError, "Sign-in failed"):
+                p.login(self.root, f"unknown{number}@example.test", self.pw)
+        with self.assertRaisesRegex(ValueError, "Too many attempts"):
+            p.login(self.root, "another@example.test", self.pw)
+        with registry.connection(self.root) as db:
+            rows = db.execute("SELECT email, failures FROM attempts").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("", 5)])
+        self.assertTrue(p.login(self.root, self.email, self.pw))
+
+    def test_foreign_keys_reject_orphaned_assignments(self):
+        with registry.connection(self.root) as db:
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO assignments(exam_id,cid) VALUES (?,?)", (123, "missing"))
+
+    def test_login_treats_quotes_as_text_and_preserves_existing_account(self):
+        with self.assertRaisesRegex(ValueError, "Sign-in failed"):
+            p.login(self.root, "o'connor@example.test", self.pw)
+        self.assertTrue(p.login(self.root, self.email, self.pw))
 
     def test_registration(self):
         for name,email,password in [("","a@test.org",self.pw),("A","bad",self.pw),("A","a@test.org","x")]:
@@ -196,9 +219,13 @@ class PortalTests(unittest.TestCase):
     def test_workspace_monitor_no_photos(self):
         self.check_workspace_monitor(consent=False)
 
-    def check_workspace_monitor(self, consent):
+    def test_workspace_monitor_ends_after_confirmed_q(self):
+        self.check_workspace_monitor(consent=False, end_with_q=True)
+
+    def check_workspace_monitor(self, consent, end_with_q=False):
         import runpy
         import os
+        import time
         from io import StringIO
         from test_phase7 import EvidenceTests
         fixture = EvidenceTests("test_simulated_combined_session")
@@ -213,26 +240,33 @@ class PortalTests(unittest.TestCase):
         token = p.login(root,"a@test.org",self.pw)
         request = dict(token=token,aid=p.workspace(root,token)[2][0]["id"],consent=consent)
         original = runpy.run_path
-        def launch(script):
+
+        def press_q_twice():
+            yield ord("q")
+            time.sleep(0.85)
+            yield ord("q")
+
+        def launch(script, *, run_name):
             import cv2
             camera = cv2.VideoCapture.return_value
             camera.read.side_effect = [(True,fixture.img)]*3
             with patch("sys.argv",[script,"--workspace"]),patch("sys.stdin",StringIO(json.dumps(request))), \
                  patch.dict(os.environ,PL_DB_USER="mock",PL_DB_PASSWORD=secrets.token_urlsafe()), \
-                 patch("services.portal.remaining",side_effect=[60,60,59,59,0]):
-                result = original(script,run_name="__main__")
-                result["camera_lock"].close()
+                 patch("services.portal.remaining", return_value=60,
+                       side_effect=None if end_with_q else [60,60,59,59,0]):
+                original(script,run_name=run_name)
                 cv2.VideoCapture.assert_called_once()
                 camera.release.assert_called_once()
         with patch("runpy.run_path",side_effect=launch):
-            summary, db = fixture.simulate_combined_session()
+            summary, db = fixture.simulate_combined_session(keys=press_q_twice() if end_with_q else ())
         row = p.workspace(root,token)[2][0]
         self.assertTrue(row["completed"])
         self.assertEqual(row["session"],summary["session_id"])
         self.assertNotEqual(row["session"], "17")
         self.assertEqual(summary["mysql_session_id"], 17)
-        self.assertEqual(summary["end_reason"], "Time limit reached")
-        self.assertGreater(summary["raw_event_count"], 0)
+        self.assertEqual(summary["end_reason"], "Ended by user" if end_with_q else "Time limit reached")
+        if not end_with_q:
+            self.assertGreater(summary["raw_event_count"], 0)
         self.assertFalse(list((root/"reports").glob("unified_timeline*")))
         db.finish_session.assert_called_once()
         staff = p.login(root,"staff@test.org",self.pw)
@@ -243,18 +277,18 @@ class PortalTests(unittest.TestCase):
         else:
             self.assertFalse((root/"evidence").exists())
             self.assertFalse(record["evidence_references"])
-            self.assertFalse(record["timeline"][0]["evidence"])
+            self.assertFalse(any(event["evidence"] for event in record["timeline"]))
             self.assertIsNone(p.evidence(root,staff,record,"sample.jpg"))
             self.assertNotIn(b".jpg", report_service.csv_bytes(record))
 
     def test_role_screens(self):
-        from test_dashboard import AppTest,APP,click
+        from test_dashboard import APP, AppTest, click, dashboard_mode
         staff = "staff@test.org"
         student = "a@test.org"
         p.manage(self.root,self.admin,"create",staff,p.STAFF,self.pw)
         cid = p.register(self.root,"Student",student,self.pw)
         p.schedule(self.root,self.admin,"Term","Math",date.today(),10,staff,"Read",[cid])
-        with patch("services.access.local_allowed",return_value=True), \
+        with dashboard_mode(local=True), patch("services.access.local_allowed",return_value=True), \
              patch("dashboard_ui.accounts.ROOT",self.root),patch("dashboard_ui.theme.ROOT",self.root), \
              patch("dashboard_ui.theme.asset",return_value=""),patch("dashboard_ui.landing.asset",return_value=""), \
              patch("services.data_service.mysql_sessions",return_value="Local"):

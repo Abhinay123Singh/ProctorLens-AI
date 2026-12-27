@@ -1,322 +1,323 @@
-import cv2
-import time
-import mediapipe as mp
+if __name__ == "__main__":
+    import cv2
+    import time
+    import mediapipe as mp
 
-from pathlib import Path
-from mediapipe.tasks.python import BaseOptions, vision
+    from pathlib import Path
+    from mediapipe.tasks.python import BaseOptions, vision
 
-from head_pose import HeadPose
-from gaze_detection import GazeDetector
-from exam_monitor import ExamMonitor
-from report_generator import ReportGenerator
+    from head_pose import HeadPose
+    from gaze_detection import GazeDetector
+    from exam_monitor import ExamMonitor
+    from report_generator import ReportGenerator
 
-# Load MediaPipe AI model
-model_path = (
-    Path(__file__).parent
-    / "models"
-    / "face_landmarker.task"
-)
+    # Load MediaPipe AI model
+    model_path = (
+        Path(__file__).parent
+        / "models"
+        / "face_landmarker.task"
+    )
 
-options = vision.FaceLandmarkerOptions(
-    base_options=BaseOptions(
-        model_asset_path=str(model_path)
-    ),
-    running_mode=vision.RunningMode.VIDEO,
-    num_faces=2
-)
+    options = vision.FaceLandmarkerOptions(
+        base_options=BaseOptions(
+            model_asset_path=str(model_path)
+        ),
+        running_mode=vision.RunningMode.VIDEO,
+        num_faces=2
+    )
 
-detector = vision.FaceLandmarker.create_from_options(
-    options
-)
-
-
-# Create objects
-# Create objects
-head_pose = HeadPose()
-gaze_detector = GazeDetector()
-exam_monitor = ExamMonitor()
-report_generator = ReportGenerator()
-
-# Open webcam
-camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-
-start_time = time.monotonic()
-last_timestamp = -1
-
-print("AI Exam Guard Started")
-print("Press C to calibrate")
-print("Press Q to exit")
+    detector = vision.FaceLandmarker.create_from_options(
+        options
+    )
 
 
-try:
+    # Create objects
+    # Create objects
+    head_pose = HeadPose()
+    gaze_detector = GazeDetector()
+    exam_monitor = ExamMonitor()
+    report_generator = ReportGenerator()
 
-    if not camera.isOpened():
-        raise RuntimeError("Unable to open camera")
+    # Open webcam
+    camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
 
-    while True:
+    start_time = time.monotonic()
+    last_timestamp = -1
 
-        success, frame = camera.read()
+    print("AI Exam Guard Started")
+    print("Press C to calibrate")
+    print("Press Q to exit")
 
-        if not success:
-            print("Unable to capture video")
-            break
 
-        frame = cv2.flip(frame, 1)
+    try:
 
-        height, width = frame.shape[:2]
+        if not camera.isOpened():
+            raise RuntimeError("Unable to open camera")
 
-        # Convert image to RGB
-        rgb_frame = cv2.cvtColor(
-            frame, cv2.COLOR_BGR2RGB
-        )
+        while True:
 
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=rgb_frame
-        )
+            success, frame = camera.read()
 
-        # Calculate timestamp
-        timestamp = int(
-            (time.monotonic() - start_time) * 1000
-        )
+            if not success:
+                print("Unable to capture video")
+                break
 
-        timestamp = max(
-            timestamp, last_timestamp + 1
-        )
+            frame = cv2.flip(frame, 1)
 
-        last_timestamp = timestamp
+            height, width = frame.shape[:2]
 
-        # Detect faces and landmarks
-        result = detector.detect_for_video(
-            mp_image, timestamp
-        )
-
-        faces = result.face_landmarks
-        face_count = len(faces)
-
-        gaze = "Gaze Unavailable"
-
-        # CASE 1: No face
-        if face_count == 0:
-
-            status = "No Face Detected"
-            color = (0, 0, 255)
-
-            gaze_detector.reset()
-
-        # CASE 2: Multiple faces
-        elif face_count > 1:
-
-            status = "Multiple Faces Detected"
-            color = (0, 0, 255)
-
-            gaze_detector.reset()
-
-        # CASE 3: Single face
-        else:
-
-            landmarks = faces[0]
-
-            status = head_pose.detect_direction(
-                landmarks
+            # Convert image to RGB
+            rgb_frame = cv2.cvtColor(
+                frame, cv2.COLOR_BGR2RGB
             )
 
-            if status == "Looking Forward":
+            mp_image = mp.Image(
+                image_format=mp.ImageFormat.SRGB,
+                data=rgb_frame
+            )
 
-                gaze = gaze_detector.detect_gaze(
-                    landmarks
-                )
+            # Calculate timestamp
+            timestamp = int(
+                (time.monotonic() - start_time) * 1000
+            )
 
-                color = (0, 255, 0)
+            timestamp = max(
+                timestamp, last_timestamp + 1
+            )
 
-            else:
+            last_timestamp = timestamp
+
+            # Detect faces and landmarks
+            result = detector.detect_for_video(
+                mp_image, timestamp
+            )
+
+            faces = result.face_landmarks
+            face_count = len(faces)
+
+            gaze = "Gaze Unavailable"
+
+            # CASE 1: No face
+            if face_count == 0:
+
+                status = "No Face Detected"
+                color = (0, 0, 255)
 
                 gaze_detector.reset()
 
-                gaze = "Gaze Uncertain"
+            # CASE 2: Multiple faces
+            elif face_count > 1:
+
+                status = "Multiple Faces Detected"
                 color = (0, 0, 255)
 
-            # Draw facial landmarks
-            for landmark in landmarks:
+                gaze_detector.reset()
 
-                x = int(landmark.x * width)
-                y = int(landmark.y * height)
+            # CASE 3: Single face
+            else:
 
-                cv2.circle(
-                    frame,
-                    (x, y),
-                    1,
-                    (0, 255, 0),
-                    -1
+                landmarks = faces[0]
+
+                status = head_pose.detect_direction(
+                    landmarks
                 )
 
-        # Real-time exam monitoring
-        monitor_status, duration = exam_monitor.monitor(
-            status,
-            gaze,
-            face_count
-        )
+                if status == "Looking Forward":
 
-        # Exam timer
-        elapsed = int(
-            time.monotonic() - start_time
-        )
+                    gaze = gaze_detector.detect_gaze(
+                        landmarks
+                    )
 
-        minutes = elapsed // 60
-        seconds = elapsed % 60
+                    color = (0, 255, 0)
 
-        timer = f"{minutes:02d}:{seconds:02d}"
+                else:
 
-        # Monitoring color
-        if monitor_status.startswith("Warning"):
+                    gaze_detector.reset()
 
-            monitor_color = (0, 0, 255)
+                    gaze = "Gaze Uncertain"
+                    color = (0, 0, 255)
 
-        elif monitor_status.startswith("Monitoring"):
+                # Draw facial landmarks
+                for landmark in landmarks:
 
-            monitor_color = (0, 165, 255)
+                    x = int(landmark.x * width)
+                    y = int(landmark.y * height)
 
-        else:
+                    cv2.circle(
+                        frame,
+                        (x, y),
+                        1,
+                        (0, 255, 0),
+                        -1
+                    )
 
-            monitor_color = (0, 255, 0)
-
-        # Gaze color
-        if gaze == "Gaze Center":
-
-            gaze_color = (0, 255, 0)
-
-        elif gaze in ("Gaze Left", "Gaze Right"):
-
-            gaze_color = (0, 0, 255)
-
-        else:
-
-            gaze_color = (0, 165, 255)
-
-        # Display head direction
-        cv2.putText(
-            frame, status, (20, 30),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7, color, 2
-        )
-
-        # Display number of faces
-        cv2.putText(
-            frame, f"Faces: {face_count}", (20, 60),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7, color, 2
-        )
-
-        # Display gaze direction
-        cv2.putText(
-            frame, gaze, (20, 90),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7, gaze_color, 2
-        )
-
-        # Display monitoring status
-        cv2.putText(
-            frame, monitor_status, (20, 120),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65, monitor_color, 2
-        )
-
-        # Display activity duration
-        cv2.putText(
-            frame,
-            f"Duration: {duration:.1f} sec",
-            (20, 150),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6, monitor_color, 2
-        )
-
-        # Display warning counter
-        cv2.putText(
-            frame,
-            f"Warnings: {exam_monitor.warning_count}/3",
-            (20, 180),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7, (0, 165, 255), 2
-        )
-
-        # Display exam timer
-        cv2.putText(
-            frame,
-            f"Exam Time: {timer}",
-            (20, 210),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7, (255, 255, 255), 2
-        )
-
-        # Examiner review flag
-        if exam_monitor.review_required():
-
-            cv2.putText(
-                frame,
-                "EXAMINER REVIEW REQUIRED",
-                (20, 240),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.65, (0, 0, 255), 2
+            # Real-time exam monitoring
+            monitor_status, duration = exam_monitor.monitor(
+                status,
+                gaze,
+                face_count
             )
 
-        # Instructions
-        cv2.putText(
-            frame,
-            "C: Calibrate | Q: Exit",
-            (20, height - 20),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5, (255, 255, 255), 1
-        )
+            # Exam timer
+            elapsed = int(
+                time.monotonic() - start_time
+            )
 
-        cv2.imshow("AI Exam Guard", frame)
+            minutes = elapsed // 60
+            seconds = elapsed % 60
 
-        key = cv2.waitKey(1) & 0xFF
+            timer = f"{minutes:02d}:{seconds:02d}"
 
-        # Gaze calibration
-        if key == ord("c"):
+            # Monitoring color
+            if monitor_status.startswith("Warning"):
 
-            if (
-                face_count == 1
-                and status == "Looking Forward"
-            ):
+                monitor_color = (0, 0, 255)
 
-                gaze_detector.calibrate()
+            elif monitor_status.startswith("Monitoring"):
+
+                monitor_color = (0, 165, 255)
 
             else:
 
-                print("Look forward before calibration")
+                monitor_color = (0, 255, 0)
 
-        # Exit
-        elif key == ord("q"):
+            # Gaze color
+            if gaze == "Gaze Center":
 
-            break
-finally:
+                gaze_color = (0, 255, 0)
 
-    camera.release()
-    detector.close()
-    cv2.destroyAllWindows()
+            elif gaze in ("Gaze Left", "Gaze Right"):
 
-    print("\n----- EXAM SUMMARY -----")
+                gaze_color = (0, 0, 255)
 
-    print("Total Warnings:", exam_monitor.warning_count)
+            else:
 
-    print("Review Required:", exam_monitor.review_required())
+                gaze_color = (0, 165, 255)
 
-    print("Recorded Events:")
+            # Display head direction
+            cv2.putText(
+                frame, status, (20, 30),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, color, 2
+            )
 
-    for event in exam_monitor.events:
-        print(event)
+            # Display number of faces
+            cv2.putText(
+                frame, f"Faces: {face_count}", (20, 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, color, 2
+            )
 
-    # Generate CSV report
-    try:
-        report_path = report_generator.generate_report(
-            exam_monitor.events
-        )
+            # Display gaze direction
+            cv2.putText(
+                frame, gaze, (20, 90),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, gaze_color, 2
+            )
 
-        print("\nReport generated successfully")
-        print("Report saved at:", report_path)
+            # Display monitoring status
+            cv2.putText(
+                frame, monitor_status, (20, 120),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65, monitor_color, 2
+            )
 
-    except Exception as error:
-        print("Report generation failed:", error)
+            # Display activity duration
+            cv2.putText(
+                frame,
+                f"Duration: {duration:.1f} sec",
+                (20, 150),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6, monitor_color, 2
+            )
 
-    print("AI Exam Guard Stopped")
+            # Display warning counter
+            cv2.putText(
+                frame,
+                f"Warnings: {exam_monitor.warning_count}/3",
+                (20, 180),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, (0, 165, 255), 2
+            )
+
+            # Display exam timer
+            cv2.putText(
+                frame,
+                f"Exam Time: {timer}",
+                (20, 210),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, (255, 255, 255), 2
+            )
+
+            # Examiner review flag
+            if exam_monitor.review_required():
+
+                cv2.putText(
+                    frame,
+                    "EXAMINER REVIEW REQUIRED",
+                    (20, 240),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65, (0, 0, 255), 2
+                )
+
+            # Instructions
+            cv2.putText(
+                frame,
+                "C: Calibrate | Q: Exit",
+                (20, height - 20),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5, (255, 255, 255), 1
+            )
+
+            cv2.imshow("AI Exam Guard", frame)
+
+            key = cv2.waitKey(1) & 0xFF
+
+            # Gaze calibration
+            if key == ord("c"):
+
+                if (
+                    face_count == 1
+                    and status == "Looking Forward"
+                ):
+
+                    gaze_detector.calibrate()
+
+                else:
+
+                    print("Look forward before calibration")
+
+            # Exit
+            elif key == ord("q"):
+
+                break
+    finally:
+
+        camera.release()
+        detector.close()
+        cv2.destroyAllWindows()
+
+        print("\n----- EXAM SUMMARY -----")
+
+        print("Total Warnings:", exam_monitor.warning_count)
+
+        print("Review Required:", exam_monitor.review_required())
+
+        print("Recorded Events:")
+
+        for event in exam_monitor.events:
+            print(event)
+
+        # Generate CSV report
+        try:
+            report_path = report_generator.generate_report(
+                exam_monitor.events
+            )
+
+            print("\nReport generated successfully")
+            print("Report saved at:", report_path)
+
+        except Exception as error:
+            print("Report generation failed:", error)
+
+        print("AI Exam Guard Stopped")

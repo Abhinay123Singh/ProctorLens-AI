@@ -2,6 +2,7 @@
 import os
 import json
 import sqlite3
+import ssl
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +15,11 @@ def configured():
 
 class Database:
     def __init__(self):
+        tls = {}
+        if ca_file := os.getenv("PL_DB_SSL_CA"):
+            if pymysql.VERSION[:3] < (1, 2, 4):
+                raise RuntimeError("Verified MySQL TLS requires PyMySQL 1.2.4 or newer.")
+            tls["ssl"] = ssl.create_default_context(cafile=ca_file)
         self.connection = pymysql.connect(
             host=os.getenv("PL_DB_HOST", "127.0.0.1"),
             user=os.environ["PL_DB_USER"],
@@ -21,7 +27,7 @@ class Database:
             port=int(os.getenv("PL_DB_PORT", "3306")),
             database=os.getenv("PL_DB_NAME", "examguard_db"),
             connect_timeout=4, read_timeout=8, write_timeout=8,
-            autocommit=False, init_command="SET time_zone = '+00:00'",
+            autocommit=False, init_command="SET time_zone = '+00:00'", **tls,
         )
         try:
             self.cursor = self.connection.cursor()

@@ -1,8 +1,15 @@
-﻿# ProctorLens AI
+---
+title: ProctorLens AI
+sdk: docker
+app_port: 7860
+license: agpl-3.0
+---
+
+# ProctorLens AI
 
 **Local computer vision for examination monitoring and human review.**
 
-![Python](https://img.shields.io/badge/Python-3.14.7-3776AB)
+![Cloud Python](https://img.shields.io/badge/Cloud%20Python-3.12-3776AB)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B)
 ![OpenCV](https://img.shields.io/badge/OpenCV-vision-5C3EE8)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-landmarks-0097A7)
@@ -23,7 +30,7 @@ An examiner reviewing a recorded exam needs to know when a signal appeared, how 
 | Adaptive camera monitoring | Face count, horizontal head and gaze estimates, hand context, and phone observations. Candidate calibration personalizes head and gaze baselines for the current run. |
 | Session timing and evidence | The countdown pauses during calibration. Session reports distinguish planned, active, paused, and elapsed time. Evidence capture is optional. |
 | Human review and reporting | Timeline episodes, Pending and Reviewed views, timestamped decisions and remarks, and PDF, XLSX, CSV, and JSON downloads. |
-| Synthetic demo | Explore the dashboard and practice review with in-memory sample data. |
+| Synthetic demo | Explore in-memory sample reports in the dashboard or run a separate consented browser-camera trial. |
 
 ### Technology stack
 
@@ -55,6 +62,43 @@ flowchart LR
 ```
 
 A candidate signs in and starts an assignment scheduled for today. Streamlit validates the assignment and passes a launch request to an OpenCV process on the same machine. Camera frames feed face and hand landmark models and a single YOLO worker. Geometry checks, smoothing, and temporal confirmation convert frame signals into observations. Finalization records session metadata and grouped episodes. The assigned examiner or an administrator can then review and export the authorized session.
+
+### Browser monitoring pipeline
+
+```mermaid
+flowchart LR
+    Consent["Synthetic trial and camera consent"] --> Video["Browser WebRTC video"]
+    Video --> Frame["Newest frame and size check"]
+    Frame --> Face["MediaPipe face and hand landmarks"]
+    Frame --> Phone["One YOLO CPU inference job"]
+    Face --> Calibration["Calibration and temporal observations"]
+    Phone --> Calibration
+    Calibration --> Review["Session-only JSON for human review"]
+```
+
+The cloud entry point uses synthetic identities. A process admits one browser trial at a time, and the synthetic report stays in its own Streamlit session. The institutional workspace is loopback-only and uses Argon2id, expiring login tickets and scoped report access. See the [security policy](SECURITY.md).
+
+### Institutional data relationships
+
+```mermaid
+erDiagram
+    INSTITUTION ||--o{ ACCOUNTS : belongs_to
+    INSTITUTION ||--o{ SCHEDULE : owns
+    INSTITUTION ||--o{ ROSTER : owns
+    CANDIDATES o|--o| ACCOUNTS : has_login
+    CANDIDATES ||--o| ROSTER : has_entry
+    ACCOUNTS o|--o{ ROSTER : registers
+    ACCOUNTS ||--o{ TICKETS : authenticates
+    ACCOUNTS ||--o{ SCHEDULE : examines
+    ROSTER ||--o{ ASSIGNMENTS : receives
+    SCHEDULE ||--o{ ASSIGNMENTS : includes
+    ASSIGNMENTS ||--o| RUNS : starts
+    EXAMS ||--o| RUNS : snapshots
+    RUNS ||--o{ CAPTURES : references
+    EXAMS ||..o{ REVIEWS : logical_session_link
+```
+
+See [the actual SQLite and optional MySQL schemas](docs/database.md) and the [examination and review walkthroughs](docs/workflows.md).
 
 ```text
 dashboard.py, dashboard_ui/    Streamlit entry point and views
@@ -135,7 +179,8 @@ SQLite initializes through the administrator setup. For MySQL, provision the exi
 ## Verification and performance
 
 ```bash
-python -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics test_browser_webcam test_phase14b test_release_source
+python -m pip install pytest==8.4.2
+python -m pytest -q
 python -m pip check
 ```
 
@@ -155,9 +200,12 @@ See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](d
 | Hosted dashboard demonstration | Use a clean source checkout and `requirements-dashboard.txt`. Set `PL_LOCAL=0` and run `python -m streamlit run dashboard.py --server.address 0.0.0.0 --server.port 8501` behind the host's HTTPS endpoint. Use synthetic data only. |
 | Browser webcam trial | Phase 14A accepts browser video via WebRTC in an explicitly enabled synthetic workspace. See [Phase 14A](docs/phase14a.md). |
 | Community Cloud synthetic browser trial | Phase 14B adds `cloud/app.py`, Linux CPU dependencies, pinned upstream model provisioning and TURN configuration. See [cloud deployment readiness](docs/phase14b.md) for setup, verification and remaining deployment requirements. |
+| Hugging Face Docker fallback | Non-root Linux Python 3.12 image for the same synthetic entry point, with a health check on port 7860. See the [deployment runbook](docs/deployment.md). |
 | Remote candidate monitoring | Requires authenticated browser session binding, durable storage, model provisioning, and hosted transport validation before use with institutional accounts. |
 
 The next engineering priorities are hosted validation of the synthetic browser trial, authenticated remote examination design, a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for evidence.
+
+The configured [Streamlit Community Cloud URL](https://proctorlens-ai.streamlit.app/) still requires hosted acceptance checks. Use the [deployment runbook](docs/deployment.md) for Windows or Linux setup, platform secrets, model loader and WebRTC troubleshooting, and the [Phase 15 record](docs/phase15.md) for verification status and measurement scope.
 
 ## Author
 

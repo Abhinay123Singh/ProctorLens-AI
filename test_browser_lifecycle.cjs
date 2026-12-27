@@ -46,13 +46,13 @@ async function click(name) {
     await evaluate(button(name) + ".click()");
 }
 
-async function clickCameraControl(label) {
+async function clickCameraControl(label, timeout = 45000) {
     const control = `Array.from(document.querySelectorAll('iframe')).map(f=>{
         try { return Array.from(f.contentDocument.querySelectorAll('button')).find(b=>b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase())} ||
             b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase().replace(' camera', ''))}); }
         catch { return null; }
     }).find(Boolean)`;
-    await until(label, () => evaluate(`Boolean(${control})`), 45000);
+    await until(label, () => evaluate(`Boolean(${control})`), timeout);
     await evaluate(`${control}.click()`);
 }
 
@@ -85,7 +85,8 @@ async function startTrial() {
     }
     await evaluate("document.querySelector('input[type=checkbox]').click()");
     await click('Start browser examination');
-    await clickCameraControl('Start camera');
+    // A cold host downloads and loads the models before mounting the control.
+    await clickCameraControl('Start camera', 180000);
     await until('active examination', () => enabled('Calibrate'), 65000);
     await until('annotated stream', () => evaluate(`Array.from(document.querySelectorAll('iframe')).some(f=>{
         try { const v=f.contentDocument.querySelector('video'); return v && v.videoWidth===1120 && v.currentTime>0; }

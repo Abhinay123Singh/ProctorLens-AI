@@ -27,6 +27,7 @@ def connection(root):
     folder = root / ".proctorlens"
     folder.mkdir(exist_ok=True)
     with closing(sqlite3.connect(folder/"workspace.sqlite3", timeout=5)) as db, db:
+        db.execute("PRAGMA foreign_keys = ON")
         db.row_factory = sqlite3.Row
         db.executescript("""
             CREATE TABLE IF NOT EXISTS candidates (id TEXT PRIMARY KEY, profile TEXT NOT NULL);

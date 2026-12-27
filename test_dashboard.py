@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -15,10 +16,37 @@ from services import access, data_service, demo_service, evidence_service, regis
 APP = str(Path(__file__).with_name("dashboard.py"))
 
 
-def click(app,label):
-    next(b for b in app.button if b.label==label).click().run()
+def dashboard_mode(*, local=False):
+    """Keep dashboard AppTest runs off the standalone browser-camera entry path."""
+    return patch.dict(os.environ, PL_LOCAL="1" if local else "0", PL_BROWSER="0")
+
+
+def dashboard_diagnostics(app):
+    state = {}
+    for key in ("page", "demo"):
+        try:
+            state[key] = app.session_state[key]
+        except (KeyError, AttributeError):
+            state[key] = "<unset>"
+    return (
+        f"Available buttons: {[button.label for button in app.button]!r}; "
+        f"page: {state['page']!r}; demo: {state['demo']!r}; "
+        f"PL_LOCAL enabled: {os.getenv('PL_LOCAL') == '1'}; "
+        f"PL_BROWSER enabled: {os.getenv('PL_BROWSER') == '1'}; "
+        f"app exceptions: {[error.message for error in app.exception]!r}; "
+        f"app errors: {[error.value for error in app.error]!r}"
+    )
+
+
+def click(app, label):
     if app.exception or app.error:
-        raise AssertionError((label,app.exception,[e.value for e in app.error]))
+        raise AssertionError(f"App failed before clicking {label!r}. {dashboard_diagnostics(app)}")
+    button = next((button for button in app.button if button.label == label), None)
+    if button is None:
+        raise AssertionError(f"Button {label!r} is missing. {dashboard_diagnostics(app)}")
+    button.click().run()
+    if app.exception or app.error:
+        raise AssertionError(f"App failed after clicking {label!r}. {dashboard_diagnostics(app)}")
 
 
 class DashboardTests(unittest.TestCase):
@@ -91,11 +119,13 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(access.local_allowed(st))
 
     def test_demo_navigation_isolated(self):
-        with patch.dict(os.environ,PL_LOCAL="0"), patch("services.registry.read",side_effect=AssertionError), \
+        with patch.dict(os.environ, PL_BROWSER="1"), dashboard_mode(), \
+             patch("services.registry.read",side_effect=AssertionError), \
              patch("services.monitor.launch",side_effect=AssertionError),patch("services.evidence_service.image",side_effect=AssertionError), \
              patch("services.data_service.load",side_effect=AssertionError),patch("services.data_service.mysql_sessions",side_effect=AssertionError):
             app=AppTest.from_file(APP,default_timeout=30).run()
-            self.assertFalse(app.exception)
+            if app.exception:
+                self.fail(dashboard_diagnostics(app))
             click(app,"Explore Demo")
             self.assertEqual(len(app.get("plotly_chart")),6)
             click(app,next(b.label for b in app.button if b.label.startswith("Open DEMO")))
@@ -111,24 +141,25 @@ class DashboardTests(unittest.TestCase):
         portal.setup(self.root,"Example","test@example.test",password)
         sample=demo_service.sessions()[0]
         (self.reports/"review_summary_DEMO-042.json").write_text(json.dumps(sample))
-        with patch("services.access.local_allowed",return_value=True),patch("services.data_service.mysql_sessions",return_value="Local reports"), \
-             patch("dashboard_ui.theme.ROOT",self.root),patch("dashboard_ui.sessions.ROOT",self.root),patch("dashboard_ui.workspace.ROOT",self.root):
-            # Brand assets still come from the installed package.
-            with patch("dashboard_ui.theme.asset",return_value=""),patch("dashboard_ui.accounts.ROOT",self.root):
-                app=AppTest.from_file(APP,default_timeout=30).run()
-                click(app,"Local workspace")
-                self.assertFalse(app.get("download_button"))
-                app.text_input[0].set_value("test@example.test")
-                app.text_input[1].set_value(password)
-                click(app,"Sign in")
-                click(app,"Reports")
-                self.assertEqual(len(app.get("download_button")),4)
-                click(app,"Candidates")
-                click(app,"Review center")
+        copytree(Path(APP).with_name("assets"), self.root/"assets")
+        with patch.dict(os.environ, PL_BROWSER="1"), dashboard_mode(local=True), \
+             patch("services.access.local_allowed",return_value=True),patch("services.data_service.mysql_sessions",return_value="Local reports"), \
+             patch("dashboard_ui.theme.ROOT",self.root),patch("dashboard_ui.sessions.ROOT",self.root), \
+             patch("dashboard_ui.workspace.ROOT",self.root),patch("dashboard_ui.accounts.ROOT",self.root):
+            app=AppTest.from_file(APP,default_timeout=30).run()
+            click(app,"Local workspace")
+            self.assertFalse(app.get("download_button"))
+            app.text_input[0].set_value("test@example.test")
+            app.text_input[1].set_value(password)
+            click(app,"Sign in")
+            click(app,"Reports")
+            self.assertEqual(len(app.get("download_button")),4)
+            click(app,"Candidates")
+            click(app,"Review center")
 
-                app.text_area[0].set_value("Synthetic verification")
-                click(app,"Record review")
-                self.assertEqual(len(registry.read(self.root)[2]),1)
+            app.text_area[0].set_value("Synthetic verification")
+            click(app,"Record review")
+            self.assertEqual(len(registry.read(self.root)[2]),1)
 
     def test_imports_do_not_start_hardware_or_database(self):
         import importlib
@@ -157,7 +188,7 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("unavailable",data_service.mysql_sessions({}))
 
     def test_review_demo_and_sign_in(self):
-        with patch.dict(os.environ,PL_LOCAL="0"),patch("services.registry.record",side_effect=AssertionError):
+        with dashboard_mode(),patch("services.registry.record",side_effect=AssertionError):
             app=AppTest.from_file(APP,default_timeout=30).run()
             click(app,"Sign In")
             self.assertEqual(len(app.text_input),0)

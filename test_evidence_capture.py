@@ -1,44 +1,45 @@
+if __name__ == "__main__":
 
-import cv2
-from evidence_capture import EvidenceCapture
+    import cv2
+    from evidence_capture import EvidenceCapture
 
 
-evidence = EvidenceCapture()
+    evidence = EvidenceCapture()
 
-camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
 
-print("S: Capture Screenshot")
-print("Q: Exit")
+    print("S: Capture Screenshot")
+    print("Q: Exit")
 
-try:
+    try:
 
-    if not camera.isOpened():
-        raise RuntimeError("Camera unavailable")
+        if not camera.isOpened():
+            raise RuntimeError("Camera unavailable")
 
-    while True:
+        while True:
 
-        success, frame = camera.read()
+            success, frame = camera.read()
 
-        if not success:
-            break
+            if not success:
+                break
 
-        cv2.imshow("Evidence Capture Test", frame)
+            cv2.imshow("Evidence Capture Test", frame)
 
-        key = cv2.waitKey(1) & 0xFF
+            key = cv2.waitKey(1) & 0xFF
 
-        if key == ord("s"):
+            if key == ord("s"):
 
-            evidence.capture(
-                frame,
-                "Test Evidence",
-                0
-            )
+                evidence.capture(
+                    frame,
+                    "Test Evidence",
+                    0
+                )
 
-        elif key == ord("q"):
+            elif key == ord("q"):
 
-            break
+                break
 
-finally:
+    finally:
 
-    camera.release()
-    cv2.destroyAllWindows()
+        camera.release()
+        cv2.destroyAllWindows()

@@ -103,6 +103,7 @@ class ExamVideoProcessor:
                 import cv2
                 import mediapipe
                 import torch
+                interval = cloud_models.phone_interval()
                 cv2.setNumThreads(2)
                 torch.set_num_threads(2)
                 logger.info("Cloud runtime OpenCV=%s MediaPipe=%s NumPy=%s PyTorch=%s",
@@ -110,6 +111,8 @@ class ExamVideoProcessor:
             stage = "loading monitoring models"
             self.pipeline = MonitoringPipeline(root, calibration_control="Calibrate",
                                                browser=True, model_root=model_root)
+            if cloud:
+                self.pipeline.phone_detector.check_interval = interval
             stage = "starting the monitoring watchdog"
             self.created = time.monotonic()
             self._publish(self.created)
@@ -244,6 +247,12 @@ class ExamVideoProcessor:
             image = None
             if not self.stopping.is_set():
                 try:
+                    # Browser capture constraints are advisory. Bound the conversion and inference input.
+                    if not (0 < frame.width <= 1920 and 0 < frame.height <= 1920
+                            and frame.width * frame.height <= 1920 * 1080):
+                        self.error = "Browser camera frame exceeds the supported resolution."
+                        self._finish("Unsupported camera resolution", now=now)
+                        return self._preview(frame, None)
                     if not self.started:
                         self.pipeline.start(False, snapshot=self.snapshot)
                         self.started = True
@@ -262,13 +271,17 @@ class ExamVideoProcessor:
                 except Exception as error:
                     self.error = f"Browser frame processing failed ({type(error).__name__})."
                     self._finish("Monitoring error", now=time.monotonic())
-            if image is None:
-                image = np.zeros((480, 1120, 3), dtype=np.uint8)
-            result = av.VideoFrame.from_ndarray(image, format="bgr24")
-            result.pts = frame.pts
-            if frame.time_base is not None:
-                result.time_base = frame.time_base
-            return result
+            return self._preview(frame, image)
+
+    @staticmethod
+    def _preview(frame, image):
+        if image is None:
+            image = np.zeros((480, 1120, 3), dtype=np.uint8)
+        result = av.VideoFrame.from_ndarray(image, format="bgr24")
+        result.pts = frame.pts
+        if frame.time_base is not None:
+            result.time_base = frame.time_base
+        return result
 
     async def recv_queued(self, frames):
         """Discard outdated queued frames before analysis."""

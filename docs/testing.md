@@ -5,9 +5,14 @@
 Run from the repository root with the full Python dependencies installed. Place `yolo11n.pt` in the project root. Some tests patch model loading but the detector still checks for the weight file before constructing the model.
 
 ```bash
-python -B -m unittest -v test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
+python -m pip install pytest==8.4.2
+python -m pytest -q
 python -m pip check
 ```
+
+Pytest excludes the listed manual scripts and legacy backup copies. Real OpenCV capture, GUI calls and MySQL connections fail fast unless the test supplies a mock.
+
+The table below describes the earlier Phase 12 subset.
 
 | Suite | Tests | Coverage |
 | --- | ---: | --- |
@@ -25,6 +30,8 @@ python -m pip check
 Phase 11 and the documentation validation rerun both recorded **82 passed, zero failed, zero skipped**, and `pip check` found no broken requirements. Unit tests exercise deterministic logic. Integration-style tests use temporary SQLite workspaces, simulated cameras and MySQL driver mocks. The separate Phase 11 browser smoke check exercised appearance and the synthetic dashboard. The selected test command avoids interactive project scripts that may open the webcam, write artifacts or need private local fixtures.
 
 ## Workstation smoke test
+
+Hardware trials are opt-in. Start a normal desktop assignment through `dashboard.py`, or run `python test_combined_phone.py` for a standalone trial. Press Q once in a standalone trial. In a scheduled trial, release Q, wait at least 0.75 seconds and press Q again within five seconds. The older `test_combined.py` and `main.py` diagnostics do not run YOLO.
 
 1. Start the Windows workstation as described in the [README](../README.md#setup-and-run). Use an isolated local workspace and synthetic accounts or a consented test session.
 2. Schedule an exam for today, close other camera programs, and start the assignment from the candidate account using **No photos**.
@@ -55,6 +62,14 @@ python benchmark_phone.py
 python benchmark_phone.py --negatives path/to/approved-phone-free-images
 python benchmark_phone.py --pipeline --negatives path/to/approved-phone-free-images
 ```
+
+To exercise the desktop YOLO11n model on a known positive still image:
+
+```bash
+python benchmark_phone.py --phone-image /path/to/known-phone.jpg
+```
+
+A first fixture is the [CC0 iPhone 4 front photo by K2025](https://commons.wikimedia.org/wiki/File:IPhone_4_-_front.jpg). Add approved photos of a hand-held or angled phone for more representative coverage. The benchmark checks class 67 and reports confidence through the desktop resize, enhancement, and fallback path. It does not turn a still image into a timeline observation. Live confirmation needs two spatially consistent strong samples. Keep the phone visibly in frame after calibration. Occlusion, small apparent size, edge-on orientation, glare, blur and poor lighting can all cause misses.
 
 The default benchmark warms each YOLO11n and YOLO11s configuration at 416, 640 and 960 input sizes, then times repeated CPU predictions. It flags images where the phone class appears at the candidate threshold. Without supplied images it uses three synthetic negative scenes. The `--pipeline` option exercises alternate-view inference over 24 cycles per image and reports flagged samples. Although its help mentions V3, the implementation imports the current detector. The per-pass flag is separate from a confirmed live episode.
 

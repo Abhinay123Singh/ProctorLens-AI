@@ -70,6 +70,17 @@ class Phase11Tests(unittest.TestCase):
         connection.rollback.assert_called_once()
         connection.close.assert_called_once()
 
+    def test_mirror_with_ca_uses_a_verified_tls_context(self):
+        with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture",
+                        PL_DB_SSL_CA="fixture-ca.pem"), \
+                patch.object(pymysql, "VERSION", (1, 2, 4)), \
+                patch("database.ssl.create_default_context") as context, \
+                patch("pymysql.connect", return_value=self.connection()) as connect:
+            result = mirror(self.summary(), "Synthetic", 0, 1)
+        self.assertEqual(result["mysql_status"], "saved")
+        context.assert_called_once_with(cafile="fixture-ca.pem")
+        self.assertIs(connect.call_args.kwargs["ssl"], context.return_value)
+
     def test_mirror_reports_a_failed_connection_and_local_mode(self):
         summary = self.summary()
         with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture"), \

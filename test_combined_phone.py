@@ -3,26 +3,20 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 
-workspace_request = None
-if __name__ == "__main__":
+def run_monitor(workspace_request=None):
+    """Run one examination and hold the workstation lock through cleanup."""
     from services.monitor import acquire
-    camera_lock = acquire(Path(__file__).resolve().parent)
-    if not camera_lock:
-        raise SystemExit("An examination is already running.")
-    if "--workspace" in sys.argv:
-        workspace_request = json.load(sys.stdin)
-        from services import portal
-        root = Path(__file__).resolve().parent
-        auth = (root,workspace_request["token"],workspace_request["aid"])
-        workspace_request["profile"] = portal.prepare(*auth)
 
-def run_monitor():
-    """Initialize hardware only on an explicit monitoring run."""
+    root = Path(__file__).resolve().parent
     with ExitStack() as resources:
-        monitor(resources)
+        camera_lock = acquire(root)
+        if not camera_lock:
+            raise SystemExit("An examination is already running.")
+        resources.enter_context(camera_lock)
+        monitor(resources, root, workspace_request)
 
 
-def monitor(resources):
+def monitor(resources, root, workspace_request):
     import cv2
     import time
     import csv
@@ -32,11 +26,15 @@ def monitor(resources):
     from database import mirror_once
     from monitoring_pipeline import MonitoringPipeline
 
-    root = Path(__file__).resolve().parent
+    if workspace_request is not None:
+        from services import portal
+
+        auth = (root, workspace_request["token"], workspace_request["aid"])
+        profile = portal.prepare(*auth)
     pipeline = MonitoringPipeline(root)
     resources.callback(pipeline.close)
     report_generator = ReportGenerator()
-    candidate_name = (workspace_request["profile"]["candidate"] if workspace_request
+    candidate_name = (profile["candidate"] if workspace_request is not None
                       else input("Enter Candidate Name: ").strip() or "Test Candidate")
 
     print("Optional local webcam photos for human review: confirmed phone, sustained")
@@ -276,5 +274,5 @@ def monitor(resources):
         raise RuntimeError("Camera stopped during the examination. The session was finalized.")
 
 
-if __name__ in ("__main__", "<run_path>"):
-    run_monitor()
+if __name__ == "__main__":
+    run_monitor(json.load(sys.stdin) if "--workspace" in sys.argv else None)

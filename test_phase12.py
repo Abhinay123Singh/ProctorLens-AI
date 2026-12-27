@@ -136,8 +136,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(report["end_reason"],"Camera window closed")
 
     def test_selected_session_follows_navigation_reruns(self):
-        from test_dashboard import APP, AppTest, click
-        with patch.dict("os.environ",PL_LOCAL="0"):
+        from test_dashboard import APP, AppTest, click, dashboard_mode
+        with dashboard_mode():
             app = AppTest.from_file(APP,default_timeout=30).run()
             click(app,"Explore Demo")
             click(app,"Review center")
