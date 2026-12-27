@@ -26,67 +26,16 @@ def monitor(resources):
     import cv2
     import time
     import csv
-    import numpy as np
-    import mediapipe as mp
-
-    from datetime import datetime, timezone
-    from mediapipe.tasks.python import BaseOptions, vision
-
-    from head_pose import HeadPose
-    from gaze_detection import GazeDetector
-    from exam_monitor import ExamMonitor
-    from personal_calibration import PersonalCalibration
-    from session_analytics import SessionAnalytics
+    from datetime import datetime
     from report_generator import ReportGenerator
-    from hand_tracking import HandTracker
-    from gesture_analyzer import GestureAnalyzer
-    from phone_detection import PhoneDetector
     from event_timeline import EventTimeline
-    from evidence_capture import EvidenceCapture
     from database import mirror_once
-    from services.data_service import durations
+    from monitoring_pipeline import MonitoringPipeline
+
     root = Path(__file__).resolve().parent
-    # Load face detection model
-    model_path = (
-        Path(__file__).parent
-        / "models"
-        / "face_landmarker.task"
-    )
-
-    options = vision.FaceLandmarkerOptions(
-        base_options=BaseOptions(
-            model_asset_path=str(model_path)
-        ),
-        running_mode=vision.RunningMode.VIDEO,
-        num_faces=2
-    )
-
-    detector = vision.FaceLandmarker.create_from_options(
-        options
-    )
-    resources.callback(detector.close)
-
-
-    # Initialize all modules
-    head_pose = HeadPose()
-    gaze_detector = GazeDetector()
-    exam_monitor = ExamMonitor()
-    calibration = PersonalCalibration(head_pose, gaze_detector)
+    pipeline = MonitoringPipeline(root)
+    resources.callback(pipeline.close)
     report_generator = ReportGenerator()
-
-    tracker = HandTracker()
-    resources.callback(tracker.close)
-    analyzer = GestureAnalyzer()
-
-    phone_detector = PhoneDetector("n", 416, higher=640)
-    phone_cleanup = resources.enter_context(ExitStack())
-    phone_cleanup.callback(phone_detector.close)
-    # Remove any category here to exclude it from automatic capture.
-    CAPTURE_TYPES = {"Phone Detected", "Head Deviation", "Gaze Deviation",
-                     "Multiple Faces", "No Face"}
-    CAPTURE_COOLDOWN = 3
-    CAPTURE_LIMIT = 100
-    ANNOTATE = False
     candidate_name = (workspace_request["profile"]["candidate"] if workspace_request
                       else input("Enter Candidate Name: ").strip() or "Test Candidate")
 
@@ -112,19 +61,12 @@ def monitor(resources):
         ready, frame = camera.read()
         if not ready or frame is None:
             raise RuntimeError("Camera readiness failed")
-    start_time = time.monotonic()
-    analytics = SessionAnalytics(None, start_time, cooldown=30)
-    evidence_capture = EvidenceCapture(analytics.session_id, consent=consent,
-                                       phone_min=phone_detector.confirm_threshold,
-                                       enabled_types=CAPTURE_TYPES, cooldown=CAPTURE_COOLDOWN,
-                                       limit=CAPTURE_LIMIT, annotate=ANNOTATE)
-    resources.callback(evidence_capture.close)
+    pipeline.start(consent, prepare=(lambda sid, choice: portal.prepare(*auth, sid, choice))
+                   if workspace_request else None)
+    analytics = pipeline.analytics
+    exam_monitor, phone_detector = pipeline.exam_monitor, pipeline.phone_detector
     if workspace_request:
-        snapshot = portal.prepare(*auth,analytics.session_id,consent)
         confirm_until = last_q = 0
-    if evidence_capture.enabled:
-        phone_detector.on_confirmation = evidence_capture.phone
-    last_timestamp = -1
 
     window_name = "ProctorLens AI - Examination"
 
@@ -148,8 +90,7 @@ def monitor(resources):
         while True:
 
             now = time.monotonic()
-            if workspace_request and not portal.remaining(
-                    start_time + analytics.paused_at(now), snapshot["minutes"], now):
+            if pipeline.remaining(now) == 0:
                 end_reason = "Time limit reached"
                 break
             success, frame = camera.read()
@@ -160,251 +101,7 @@ def monitor(resources):
                 camera_failed_at = time.monotonic()
                 break
 
-            frame_stamp = time.monotonic()
-            captured_at = datetime.now(timezone.utc) if consent else None
-            analytics.frame(frame_stamp)
-            frame = cv2.flip(frame, 1)
-            frame = cv2.resize(frame, (640, 480))
-
-            height, width = frame.shape[:2]
-
-            # Generate timestamp
-            timestamp = int(
-                (time.monotonic() - start_time) * 1000
-            )
-
-            timestamp = max(
-                timestamp, last_timestamp + 1
-            )
-
-            last_timestamp = timestamp
-
-            # -----------------------------
-            # FACE DETECTION
-            # -----------------------------
-
-            rgb_frame = cv2.cvtColor(
-                frame, cv2.COLOR_BGR2RGB
-            )
-
-            mp_image = mp.Image(
-                image_format=mp.ImageFormat.SRGB,
-                data=rgb_frame
-            )
-
-            result = detector.detect_for_video(
-                mp_image, timestamp
-            )
-
-            faces = result.face_landmarks
-            face_count = len(faces)
-
-            gaze = "Gaze Unavailable"
-            calibrating = calibration.active
-            if calibrating:
-                calibration.update(faces, time.monotonic())
-                if not calibration.active:
-                    outcome = "success" if calibration.success else "failed"
-                    analytics.resume(time.monotonic(), outcome, calibration.message)
-            if face_count != 1:
-                head_pose.reset()
-
-            if calibrating:
-                face_status = "Look at center, eyes open" if face_count == 1 else "Need exactly one face"
-                gaze = "Sampling" if calibration.active else "Sampling finished"
-
-            elif face_count == 0:
-
-                face_status = "No Face Detected"
-                gaze_detector.reset()
-
-            elif face_count > 1:
-
-                face_status = "Multiple Faces Detected"
-                gaze_detector.reset()
-
-            else:
-
-                landmarks = faces[0]
-
-                face_status = head_pose.detect_direction(
-                    landmarks, smooth=True
-                )
-
-                if face_status == "Looking Forward":
-
-                    gaze = gaze_detector.detect_gaze(
-                        landmarks, strict=True
-                    )
-
-                else:
-
-                    gaze_detector.reset()
-                    gaze = "Gaze Uncertain"
-
-            # -----------------------------
-            # HAND DETECTION
-            # -----------------------------
-
-            # HandTracker draws on its input. Keep a clean view for YOLO.
-            display, hands = tracker.detect_hands(frame.copy(), timestamp)
-            original = frame
-            if not calibrating:
-                phone_detector.detect_phone(original, hands, captured_at=captured_at, frame_stamp=frame_stamp)
-            frame = display
-
-            total_fingers = sum(
-                hand["finger_count"]
-                for hand in hands
-            )
-
-            # -----------------------------
-            # GESTURE ANALYSIS
-            # -----------------------------
-
-            if hands and not calibrating:
-
-                gesture_result = analyzer.update(
-                    total_fingers
-                )
-
-                changes = gesture_result["changes"]
-                pattern = gesture_result["pattern"]
-                gesture_status = gesture_result["status"]
-
-            else:
-
-                analyzer.reset()
-
-                changes = 0
-                pattern = []
-                gesture_status = "No Hand Visible"
-
-            # Draw facial landmarks
-            for landmarks in faces:
-
-                for landmark in landmarks:
-
-                    if not (0 <= landmark.x <= 1 and 0 <= landmark.y <= 1):
-                        continue
-                    x = int(landmark.x * width)
-                    y = int(landmark.y * height)
-
-                    cv2.circle(
-                        frame,
-                        (x, y),
-                        1,
-                        (0, 255, 0),
-                        -1
-                    )
-
-            # Draw phone bounding boxes
-            frame = phone_detector.draw_boxes(frame)
-
-            # -----------------------------
-            # EXAM MONITORING
-            # -----------------------------
-
-            previous_warnings = len(exam_monitor.events)
-            monitor_status, duration = exam_monitor.monitor(
-                face_status,
-                gaze,
-                face_count,
-                calibrating=calibrating
-            )
-            if not calibrating:
-                analytics.observe(exam_monitor, duration, gesture_status, time.monotonic())
-            if evidence_capture.enabled and len(exam_monitor.events) > previous_warnings:
-                evidence_capture.submit(f"exam-{len(exam_monitor.events)}",
-                                        exam_monitor.events[-1]["event"], original,
-                                        frame_stamp, captured_at)
-
-            now = time.monotonic()
-            adjusted_start = start_time + analytics.paused_at(now)
-            elapsed = int(now - adjusted_start)
-
-            if workspace_request:
-                elapsed = portal.remaining(adjusted_start,snapshot["minutes"],now)
-            minutes = elapsed // 60
-            seconds = elapsed % 60
-
-            timer = f"{minutes:02d}:{seconds:02d}"
-
-            # -----------------------------
-            # INFORMATION PANEL
-            # -----------------------------
-
-            panel = np.full(
-                (480, 480, 3),
-                (30, 30, 30),
-                dtype=np.uint8
-            )
-
-            green = (0, 255, 0)
-            white = (255, 255, 255)
-            yellow = (0, 255, 255)
-            orange = (0, 165, 255)
-
-            phone_color = (
-                green
-                if phone_detector.status == "No Phone Detected"
-                else orange
-            )
-
-            monitor_color = (
-                green
-                if monitor_status.startswith("Normal")
-                else orange
-            )
-
-            wait = analytics.next_allowed - time.monotonic()
-            calibration_text = calibration.message
-            if wait > 0:
-                calibration_text = calibration_text.split(".")[0] + f" | C in {wait:.0f}s"
-            lines = [
-                ("PROCTORLENS AI | Evidence " + ("ON" if evidence_capture.enabled else "OFF"),
-                 orange if evidence_capture.enabled else green),
-                (("Paused: " if calibration.active else
-                  "Remaining: " if workspace_request else "Exam time: ")+timer, white),
-                (calibration_text, orange if calibration.message.startswith("Failed") else yellow),
-                ("--- FACE ANALYSIS ---", yellow),
-                (f"Faces: {face_count}", white),
-                (face_status, white),
-                (gaze, white),
-                ("--- HAND ANALYSIS ---", yellow),
-                (f"Hands: {len(hands)}", white),
-                (f"Total Fingers: {total_fingers}", white),
-                (f"Finger Changes: {changes}", white),
-                (f"Pattern: {pattern[-6:]}", white),
-                (gesture_status, white),
-                ("--- PHONE V4 ---", yellow),
-                *((line, phone_color) for line in phone_detector.debug_lines(
-                    analytics.frames / max(time.monotonic() - start_time, 0.001))),
-                ("--- EXAM MONITOR ---", yellow),
-                (monitor_status, monitor_color),
-                (
-                    f"Warnings: {exam_monitor.warning_count}",
-                    orange
-                ),
-                ("All observations require human review", yellow)
-            ]
-
-            for index, (text, color) in enumerate(lines):
-
-                cv2.putText(
-                    panel,
-                    text,
-                    (15, 19 + index * 21),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.52,
-                    color,
-                    1,
-                    cv2.LINE_AA
-                )
-
-            combined_frame = np.hstack(
-                (frame, panel)
-            )
+            combined_frame = pipeline.process(frame)
 
             if workspace_request and time.monotonic()<confirm_until:
                 cv2.putText(combined_frame,"Press Q again to end examination",(20,42),
@@ -425,14 +122,10 @@ def monitor(resources):
 
             if key in (ord("c"), ord("C")):
                 requested = time.monotonic()
-                if workspace_request and not portal.remaining(
-                        start_time + analytics.paused_at(requested),snapshot["minutes"],requested):
+                if pipeline.remaining(requested) == 0:
                     end_reason = "Time limit reached"
                     break
-                if analytics.request(requested):
-                    calibration.start(requested)
-                    phone_detector.pause_tracking()
-                    exam_monitor.reset_pending()
+                pipeline.request_calibration(requested)
 
             elif key in (ord("q"),ord("Q")):
                 pressed = time.monotonic()
@@ -446,36 +139,15 @@ def monitor(resources):
     finally:
 
         session_end = camera_failed_at if camera_failed_at is not None else time.monotonic()
-        if camera_failed_at is not None:
-            analytics.records.append(dict(event="Camera interruption",
-                                          start_s=session_end - start_time, duration=None))
         try:
             camera_cleanup.close()
         except Exception as error:
             print("Camera cleanup failed",type(error).__name__)
         try:
-            phone_cleanup.close()
-            phone_detector.save_diagnostics(root / "reports")
-        except Exception as error:
-            print("Final phone inference failed", error)
-        try:
-            resources.close()
-        except Exception as error:
-            print("Monitoring resource cleanup failed", error)
-
-        print("Saved evidence:", len(evidence_capture.files), "Skipped/failed:", len(evidence_capture.failures))
-        try:
-            summary = analytics.finish(session_end, phone_detector, evidence=evidence_capture,
-                                       include_first_hit=True)
-            summary["automatic_evidence_consent"] = consent
-            summary["end_reason"] = end_reason
-            if workspace_request:
-                summary.update(snapshot)
-                summary["reviewer_remarks"] = []
-                summary["evidence_references"] = sorted({r for e in summary["timeline"]
-                                                         for r in (e.get("evidence") or [])})
-            timing = durations(summary)
-            summary.update(planned_duration_s=timing["planned_duration_s"], active_duration_s=timing["active_duration_s"])
+            summary = pipeline.finish(end_reason, now=session_end,
+                                      interrupted=camera_failed_at is not None, diagnostics=True)
+            print("Saved evidence:", len(pipeline.evidence_capture.files),
+                  "Skipped/failed:", len(pipeline.evidence_capture.failures))
             # Project the same finalized rows into each legacy exporter.
             exam_rows = [r for r in summary["observations"] if r["event_id"].startswith("exam-")]
             phone_rows = [r for r in summary["observations"] if r["event_id"].startswith("phone-")]

@@ -1,0 +1,316 @@
+"""Browser milestone regression checks using generated frames and mocked models."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, patch
+
+import av
+import numpy as np
+
+from dashboard_ui import browser_monitor
+from phone_detection import PhoneDetector
+from video_processor import ExamVideoProcessor
+
+
+class BrowserWebcamTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(TemporaryDirectory()))
+        vision = MagicMock()
+        self.face = vision.FaceLandmarker.create_from_options.return_value
+        self.face.detect_for_video.return_value.face_landmarks = []
+        self.hands = MagicMock()
+        self.hands.detect_hands.side_effect = lambda image, stamp: (image, [])
+        self.stack.enter_context(patch.dict("sys.modules", {
+            "hand_tracking": SimpleNamespace(HandTracker=lambda: self.hands),
+            "mediapipe": MagicMock(),
+            "mediapipe.tasks": MagicMock(),
+            "mediapipe.tasks.python": SimpleNamespace(BaseOptions=MagicMock(), vision=vision),
+        }))
+        with patch("phone_detection.YOLO"):
+            self.phone = PhoneDetector("n", 416, higher=640)
+        self.stack.callback(self.phone.close)
+        self.phone.check_interval = 0
+        self.phone._infer = lambda *args: ([([20, 20, 80, 90], .72)], 8)
+        self.stack.enter_context(patch("phone_detection.PhoneDetector", return_value=self.phone))
+        self.stack.enter_context(patch("cv2.VideoCapture", side_effect=AssertionError("Host camera")))
+        self.stack.enter_context(patch("pymysql.connect", side_effect=AssertionError("Live database")))
+
+    def processor(self):
+        processor = ExamVideoProcessor(self.root, consent=True, minutes=1)
+        self.stack.callback(processor.stop)
+        return processor
+
+    def frame(self, value=100, pts=1):
+        frame = av.VideoFrame.from_ndarray(np.full((480, 640, 3), value, np.uint8), format="bgr24")
+        frame.pts = pts
+        frame.time_base = Fraction(1, 30)
+        return frame
+
+    def test_camera_consent_and_capacity(self):
+        with self.assertRaises(PermissionError):
+            ExamVideoProcessor(self.root, consent=False)
+        self.face.close.assert_not_called()
+        first = self.processor()
+        with self.assertRaises(RuntimeError):
+            ExamVideoProcessor(self.root, consent=True)
+        first.stop()
+        self.face.close.assert_called_once()
+        self.hands.close.assert_called_once()
+        self.assertIsNone(first.status()["summary"])
+
+    def test_full_frame_pipeline_and_analytics(self):
+        processor = self.processor()
+        result = asyncio.run(processor.recv_queued([self.frame(10), self.frame(100, pts=2)]))[0]
+        self.assertEqual((result.width, result.height, result.pts), (1120, 480, 2))
+        self.assertEqual(result.time_base, Fraction(1, 30))
+        self.assertEqual(processor.pipeline.analytics.frames, 1)
+        self.phone._job.result(timeout=2)
+        processor.recv(self.frame(120))
+        self.phone._job.result(timeout=2)
+        processor.stop()
+        summary = processor.status()["summary"]
+        self.assertTrue(summary["synthetic"])
+        self.assertTrue(summary["browser_camera_consent"])
+        self.assertFalse(summary["automatic_evidence_consent"])
+        self.assertEqual(summary["raw_event_count"], 1)
+        self.assertEqual(summary["observations"][0]["event"], "Phone Detected")
+        self.assertEqual(summary["observations"][0]["confidence"], .72)
+        self.assertEqual(summary["unique_episodes"], 1)
+        self.assertEqual(summary["planned_duration_s"], 60)
+        self.assertTrue(summary["candidate_id"].startswith("SYNTHETIC-"))
+        self.assertEqual(list(self.root.iterdir()), [])
+        json.dumps(summary, allow_nan=False)
+        self.face.detect_for_video.assert_called()
+        self.hands.detect_hands.assert_called()
+        self.face.close.assert_called_once()
+
+    def test_concurrent_stop_and_disconnect_finalize_once(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        self.assertTrue(processor.calibrate())
+        self.assertFalse(processor.calibrate())
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(processor.stop), pool.submit(processor.on_ended)]
+            for future in futures:
+                future.result(timeout=5)
+        summary = processor.status()["summary"]
+        self.assertTrue(processor.ended.is_set())
+        self.assertEqual(summary["calibration_status"], "interrupted")
+        self.assertGreaterEqual(summary["pause_s"], 0)
+        self.assertEqual(len(summary["calibration_attempts"]), 2)
+        self.face.close.assert_called_once()
+        self.hands.close.assert_called_once()
+        self.assertFalse(processor.recv(self.frame()).to_ndarray().any())
+        self.assertIs(processor.status()["summary"], summary)
+
+    def test_timeout_before_first_frame_releases_resources(self):
+        processor = self.processor()
+        with processor.lock:
+            processor.created = time.monotonic() - 46
+        self.assertTrue(processor.ended.wait(3))
+        self.assertIn("timed out", processor.status()["end_reason"])
+        self.assertIsNone(processor.status()["summary"])
+        self.face.close.assert_called_once()
+
+    def test_frame_stall(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        with processor.lock:
+            processor.last_frame = time.monotonic() - 11
+        self.assertTrue(processor.ended.wait(3))
+        summary = processor.status()["summary"]
+        self.assertEqual(summary["end_reason"], "Camera frame unavailable")
+        self.assertEqual(summary["frame_gaps"], 1)
+
+    def test_time_limit_and_session_isolation(self):
+        first = self.processor()
+        first.recv(self.frame())
+        with first.lock:
+            first.pipeline.start_time = time.monotonic() - 61
+            first.pipeline.analytics.start = first.pipeline.start_time
+        first.recv(self.frame())
+        summary = first.status()["summary"]
+        self.assertEqual(summary["end_reason"], "Time limit reached")
+        self.assertFalse(first.calibrate())
+        with patch("phone_detection.YOLO"):
+            fresh_phone = PhoneDetector("n", 416, higher=640)
+        self.stack.callback(fresh_phone.close)
+        fresh_phone._infer = lambda *args: ([], 8)
+        with patch("phone_detection.PhoneDetector", return_value=fresh_phone):
+            second = self.processor()
+        self.assertNotEqual(first.key, second.key)
+        self.assertNotEqual(first.snapshot["candidate_id"], second.snapshot["candidate_id"])
+        self.assertIsNot(first.pipeline.phone_detector, second.pipeline.phone_detector)
+        self.assertIsNone(second.status()["summary"])
+        first.on_ended()
+        self.assertFalse(second.ended.is_set())
+        second.recv(self.frame())
+        second.stop()
+        new_summary = second.status()["summary"]
+        self.assertNotEqual(summary["session_id"], new_summary["session_id"])
+        self.assertEqual(new_summary["raw_event_count"], 0)
+
+    def test_processing_failure_finalizes_and_closes(self):
+        processor = self.processor()
+        with patch.object(processor.pipeline, "process", side_effect=RuntimeError("synthetic failure")):
+            result = processor.recv(self.frame())
+        status = processor.status()
+        self.assertTrue(status["ended"])
+        self.assertIn("processing failed", status["error"])
+        self.assertEqual(status["summary"]["end_reason"], "Monitoring error")
+        self.assertFalse(result.to_ndarray().any())
+        self.face.close.assert_called_once()
+        self.hands.close.assert_called_once()
+
+    def test_manual_stop_is_nonblocking_and_stops_queued_processing(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        with processor.lock:
+            processor.request_stop()
+            self.assertTrue(processor.status()["stopping"])
+            self.assertFalse(processor.status()["ended"])
+            self.assertEqual(asyncio.run(processor.recv_queued([self.frame()])), [])
+        self.assertTrue(processor.ended.wait(3))
+        with patch.object(processor.pipeline, "process") as process:
+            self.assertEqual(asyncio.run(processor.recv_queued([self.frame()])), [])
+            self.assertFalse(processor.recv(self.frame()).to_ndarray().any())
+            process.assert_not_called()
+        self.assertIsNone(self.phone.model)
+        self.assertEqual(processor.status()["summary"]["end_reason"], "Ended by user")
+        self.face.close.assert_called_once()
+
+    def test_disconnect_requests_shutdown_and_preserves_first_reason(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        processor.on_ended()
+        processor.request_stop("Ended by user")
+        self.assertTrue(processor.ended.wait(3))
+        status = processor.status()
+        self.assertTrue(status["media_ended"])
+        self.assertEqual(status["summary"]["end_reason"], "Browser camera disconnected")
+        self.assertEqual(status["summary"]["frame_gaps"], 1)
+        self.face.close.assert_called_once()
+
+    def test_watchdog_automatic_timeout_without_another_frame(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        with processor.lock:
+            processor.pipeline.start_time = time.monotonic() - 61
+            processor.pipeline.analytics.start = processor.pipeline.start_time
+        processor.wake.set()
+        self.assertTrue(processor.ended.wait(3))
+        self.assertEqual(processor.status()["summary"]["end_reason"], "Time limit reached")
+        self.assertTrue(processor.status()["stopping"])
+        self.assertFalse(processor.status()["media_ended"])
+        processor.on_ended()
+        self.assertTrue(processor.status()["media_ended"])
+
+    def test_calibration_control_pauses_and_resumes_with_success(self):
+        from test_personal_calibration import face
+        processor = self.processor()
+        processor.recv(self.frame())
+        self.assertNotIn("C:", processor.status()["calibration_message"])
+        self.assertTrue(processor.request_calibration())
+        self.assertFalse(processor.request_calibration())
+        processor.recv(self.frame())
+        self.assertTrue(processor.status()["calibration_active"])
+        pipeline = processor.pipeline
+        self.face.detect_for_video.return_value.face_landmarks = [face()]
+        with processor.lock:
+            start = pipeline.calibration.started
+            remaining = pipeline.remaining(start)
+            for step in range(1, 40):
+                with patch("monitoring_pipeline.time.monotonic", return_value=start + step / 4):
+                    pipeline.process(self.frame().to_ndarray(format="bgr24"))
+            processor._publish(start + 9.75)
+            self.assertEqual(processor.status()["remaining"], remaining)
+            self.assertGreater(processor.status()["calibration_progress"], .9)
+            with patch("monitoring_pipeline.time.monotonic", return_value=start + 10):
+                pipeline.process(self.frame().to_ndarray(format="bgr24"))
+            processor._publish(start + 11)
+            status = processor.status()
+            self.assertFalse(status["calibration_active"])
+            self.assertTrue(status["calibration_success"])
+            self.assertLess(status["remaining"], remaining)
+            self.assertNotIn("C:", status["calibration_message"])
+            processor._finish("Ended by user", now=start + 11)
+        self.assertAlmostEqual(processor.status()["summary"]["pause_s"], 10)
+
+    def test_transport_requires_frontend_ack_and_server_cleanup(self):
+        transport = browser_monitor.BrowserTransport()
+        processor = self.processor()
+        processor.recv(self.frame())
+        context = SimpleNamespace(
+            state=SimpleNamespace(playing=True, signalling=False),
+            input_video_track=object(), output_video_track=object(),
+        )
+        transport.observe(context)
+        processor.stop()
+        transport.request_shutdown()
+        self.assertFalse(transport.shutdown_confirmed(processor.status(), now=time.monotonic() + 5))
+        context.state.playing = False
+        transport.on_change(processor)
+        self.assertFalse(transport.shutdown_confirmed(processor.status(), now=time.monotonic() + 5))
+        context.input_video_track = context.output_video_track = None
+        processor.on_ended()
+        self.assertFalse(transport.shutdown_confirmed(processor.status(), now=transport.idle_since))
+        self.assertTrue(transport.shutdown_confirmed(processor.status(), now=time.monotonic() + 5))
+        self.assertIsNotNone(processor.status()["summary"])
+
+    def test_mode_selection_preserves_local_gate(self):
+        with patch.dict(os.environ, PL_LOCAL="1", PL_BROWSER="1"):
+            self.assertFalse(browser_monitor.enabled())
+        with patch.dict(os.environ, PL_LOCAL="0", PL_BROWSER="0"):
+            self.assertFalse(browser_monitor.enabled())
+        with patch.dict(os.environ, PL_LOCAL="0", PL_BROWSER="1"):
+            self.assertTrue(browser_monitor.enabled())
+
+    def test_head_deviation_and_no_face_flow_to_browser_report(self):
+        from test_personal_calibration import face
+        processor = self.processor()
+        self.phone._infer = lambda *args: ([], 5)
+        self.face.detect_for_video.return_value.face_landmarks = [face(head=.25)]
+        processor.recv(self.frame())
+        start = processor.pipeline.start_time
+        with processor.lock:
+            # Exercise the real shared face monitor on independent frame times.
+            image = self.frame().to_ndarray(format="bgr24")
+            for step in range(1, 10):
+                with patch("monitoring_pipeline.time.monotonic", return_value=start + step / 2):
+                    processor.pipeline.process(image)
+            self.face.detect_for_video.return_value.face_landmarks = []
+            for step in range(10, 24):
+                with patch("monitoring_pipeline.time.monotonic", return_value=start + step / 2):
+                    processor.pipeline.process(image)
+            processor._finish("Ended by user", now=start + 12)
+        summary = processor.status()["summary"]
+        observations = summary["observations"]
+        self.assertEqual([row["event"] for row in observations], ["Head Deviation", "No Face"])
+        self.assertGreaterEqual(observations[0]["duration"], 3)
+        self.assertGreaterEqual(observations[1]["duration"], 5)
+        self.assertEqual(summary["unique_episodes"], 2)
+        self.assertFalse(summary["automatic_evidence_consent"])
+
+    def test_failed_cloud_provisioning_releases_trial_capacity(self):
+        from cloud_models import ModelUnavailable
+        with patch("cloud_models.ensure_models", side_effect=ModelUnavailable("synthetic failure")):
+            with self.assertRaises(ModelUnavailable):
+                ExamVideoProcessor(self.root, consent=True, minutes=1, cloud=True)
+        self.face.close.assert_not_called()
+        processor = self.processor()
+        processor.stop()
+        self.face.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

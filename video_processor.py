@@ -1,149 +1,210 @@
-import cv2
-import av
+"""Session-scoped WebRTC adapter for the shared monitoring pipeline."""
 import time
-import mediapipe as mp
+from threading import BoundedSemaphore, Event, Lock, Thread
+from uuid import uuid4
 
-from pathlib import Path
-from mediapipe.tasks.python import BaseOptions, vision
-from streamlit_webrtc import VideoProcessorBase
+import av
+import numpy as np
 
-from head_pose import HeadPose
-from gaze_detection import GazeDetector
-from exam_monitor import ExamMonitor
+from monitoring_pipeline import MonitoringPipeline
 
 
-class ExamVideoProcessor(VideoProcessorBase):
+# Bound model memory and CPU use across browser sessions on this process.
+_browser_capacity = BoundedSemaphore(1)
 
-    def __init__(self):
 
-        model_path = (
-            Path(__file__).parent
-            / "models"
-            / "face_landmarker.task"
-        )
+class ExamVideoProcessor:
+    """A single, consented synthetic examination, safe for callback threads.
 
-        options = vision.FaceLandmarkerOptions(
-            base_options=BaseOptions(
-                model_asset_path=str(model_path)
-            ),
-            running_mode=vision.RunningMode.VIDEO,
-            num_faces=2
-        )
+    The UI owns this object for the lifetime of its unique WebRTC component.
+    Callbacks never access Streamlit or the authenticated workspace.
+    """
 
-        self.detector = (
-            vision.FaceLandmarker.create_from_options(
-                options
-            )
-        )
+    def __init__(self, root, *, consent, minutes=3, cloud=False):
+        if consent is not True:
+            raise PermissionError("Camera consent is required.")
+        if not isinstance(minutes, int) or not 1 <= minutes <= 10:
+            raise ValueError("Choose a synthetic examination of 1–10 minutes.")
+        if not _browser_capacity.acquire(blocking=False):
+            raise RuntimeError("A browser examination is already active. Try again when it ends.")
+        self.lock = Lock()
+        self.control_lock = Lock()
+        self.ended = Event()
+        self.stopping = Event()
+        self.media_ended = Event()
+        self.wake = Event()
+        self.stop_request = None
+        self.calibration_requested = False
+        self.key = uuid4().hex
+        self.snapshot = {
+            "candidate_id": "SYNTHETIC-" + self.key[:12],
+            "candidate": "Synthetic Candidate",
+            "institution": "Browser test workspace",
+            "exam": "Browser webcam trial",
+            "subject": "Synthetic monitoring",
+            "minutes": minutes,
+        }
+        self.started = False
+        self.summary = None
+        self.error = None
+        self.end_reason = None
+        self.last_frame = None
+        try:
+            if cloud:
+                from cloud_models import ensure_models
+                ensure_models(root)
+                import cv2
+                import torch
+                cv2.setNumThreads(2)
+                torch.set_num_threads(2)
+            self.pipeline = MonitoringPipeline(root, calibration_control="Calibrate", browser=True)
+            self.created = time.monotonic()
+            self._publish(self.created)
+            Thread(target=self._watch, daemon=True, name="browser-monitor-watchdog").start()
+        except BaseException:
+            try:
+                if hasattr(self, "pipeline"):
+                    self.pipeline.close()
+            finally:
+                _browser_capacity.release()
+            raise
 
-        self.head_pose = HeadPose()
-        self.gaze_detector = GazeDetector()
-        self.exam_monitor = ExamMonitor()
+    def _watch(self):
+        # A stalled connection must release the session even if the UI disappears.
+        while not self.ended.is_set():
+            self.wake.wait(0.5)
+            self.wake.clear()
+            with self.lock:
+                if self.ended.is_set():
+                    return
+                now = time.monotonic()
+                if self.stopping.is_set():
+                    self._finish(*self.stop_request, now=now)
+                elif not self.started:
+                    if now - self.created >= 45:
+                        self._finish("Camera permission or connection timed out", now=now)
+                elif self.pipeline.remaining(now) == 0:
+                    self._finish("Time limit reached", now=now)
+                elif now - self.last_frame >= 10:
+                    self._finish("Camera frame unavailable", interrupted=True, now=now)
+                else:
+                    self._publish(now)
 
-        self.face_count = 0
-        self.head_status = "Standby"
-        self.gaze_status = "Standby"
-        self.last_timestamp = -1
+    def request_stop(self, reason="Ended by user", *, interrupted=False):
+        """Signal shutdown immediately without waiting for model inference."""
+        with self.control_lock:
+            if self.stop_request is None:
+                self.stop_request = (reason, interrupted)
+                self.stopping.set()
+                self.wake.set()
+
+    def _finish(self, reason, interrupted=False, *, now):
+        """Called under lock; finalize at most once and always release capacity."""
+        if self.ended.is_set():
+            return
+        self.request_stop(reason, interrupted=interrupted)
+        self.end_reason, interrupted = self.stop_request
+        try:
+            if self.started:
+                self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted)
+                self.summary["mysql_status"] = "local"
+                self.summary["browser_camera_consent"] = True
+                self.summary["synthetic"] = True
+            else:
+                self.pipeline.close()
+        except Exception as error:
+            self.error = f"Monitoring finalization failed ({type(error).__name__})."
+        finally:
+            _browser_capacity.release()
+            self._publish(now, finished=True)
+
+    def stop(self, reason="Ended by user", *, interrupted=False):
+        self.request_stop(reason, interrupted=interrupted)
+        with self.lock:
+            self._finish(reason, interrupted=interrupted, now=time.monotonic())
+
+    def on_ended(self):
+        self.media_ended.set()
+        self.request_stop("Browser camera disconnected", interrupted=True)
+
+    def request_calibration(self):
+        """Queue a UI request; the next frame owns the calibration boundary."""
+        with self.control_lock:
+            if self.stopping.is_set() or not self._published["can_calibrate"] or self.calibration_requested:
+                return False
+            self.calibration_requested = True
+            return True
+
+    def calibrate(self):
+        with self.lock:
+            if self.started and not self.stopping.is_set():
+                result = self.pipeline.request_calibration()
+                self._publish(time.monotonic())
+                return result
+            return False
+
+    def _publish(self, now, *, finished=False):
+        active = self.started and not finished and not self.ended.is_set()
+        calibration = self.pipeline.calibration
+        with self.control_lock:
+            if finished:
+                self.ended.set()
+            self._published = {
+                "started": self.started,
+                "ended": self.ended.is_set(),
+                "remaining": self.pipeline.remaining(now) if active else None,
+                "end_reason": self.end_reason,
+                "error": self.error,
+                "summary": self.summary,
+                "calibration_active": active and calibration.active,
+                "calibration_message": calibration.message,
+                "calibration_success": calibration.success,
+                "calibration_progress": min(1.0, max(0.0, (now - calibration.started) / calibration.duration))
+                if active and calibration.active else 0.0,
+                "can_calibrate": active and not calibration.active and now >= self.pipeline.analytics.next_allowed,
+            }
+
+    def status(self):
+        # The Streamlit thread reads a small snapshot rather than waiting for
+        # MediaPipe or the final pending YOLO job to finish.
+        with self.control_lock:
+            return dict(self._published, stopping=self.stopping.is_set(),
+                        media_ended=self.media_ended.is_set(),
+                        calibration_pending=self.calibration_requested)
 
     def recv(self, frame):
+        """Decode BGR, analyze one frame, and return the annotated preview."""
+        with self.lock:
+            now = time.monotonic()
+            image = None
+            if not self.stopping.is_set():
+                try:
+                    if not self.started:
+                        self.pipeline.start(False, snapshot=self.snapshot)
+                        self.started = True
+                    now = time.monotonic()
+                    if self.pipeline.remaining(now) == 0:
+                        self._finish("Time limit reached", now=now)
+                    else:
+                        with self.control_lock:
+                            calibrate = self.calibration_requested
+                            self.calibration_requested = False
+                        if calibrate:
+                            self.pipeline.request_calibration(now)
+                        self.last_frame = now
+                        image = self.pipeline.process(frame.to_ndarray(format="bgr24"))
+                        self._publish(time.monotonic())
+                except Exception as error:
+                    self.error = f"Browser frame processing failed ({type(error).__name__})."
+                    self._finish("Monitoring error", now=time.monotonic())
+            if image is None:
+                image = np.zeros((480, 1120, 3), dtype=np.uint8)
+            result = av.VideoFrame.from_ndarray(image, format="bgr24")
+            result.pts = frame.pts
+            if frame.time_base is not None:
+                result.time_base = frame.time_base
+            return result
 
-        image = frame.to_ndarray(format="bgr24")
-
-        rgb_image = cv2.cvtColor(
-            image, cv2.COLOR_BGR2RGB
-        )
-
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=rgb_image
-        )
-
-        timestamp = max(
-            int(time.monotonic() * 1000),
-            self.last_timestamp + 1
-        )
-
-        self.last_timestamp = timestamp
-
-        result = self.detector.detect_for_video(
-            mp_image, timestamp
-        )
-
-        faces = result.face_landmarks
-
-        self.face_count = len(faces)
-
-        height, width = image.shape[:2]
-
-        if self.face_count == 1:
-
-            landmarks = faces[0]
-
-            self.head_status = (
-                self.head_pose.detect_direction(
-                    landmarks
-                )
-            )
-
-            self.gaze_status = (
-                self.gaze_detector.detect_gaze(
-                    landmarks
-                )
-            )
-
-        else:
-
-            self.head_status = "Unavailable"
-            self.gaze_status = "Unavailable"
-            self.gaze_detector.reset()
-
-        for landmarks in faces:
-
-            for landmark in landmarks:
-
-                x = int(landmark.x * width)
-                y = int(landmark.y * height)
-
-                cv2.circle(
-                    image,
-                    (x, y),
-                    1,
-                    (0, 255, 0),
-                    -1
-                )
-
-        activity, duration = self.exam_monitor.monitor(
-            self.head_status,
-            self.gaze_status,
-            self.face_count
-        )
-
-        color = (0, 255, 0)
-
-        if activity.startswith("Warning"):
-            color = (0, 0, 255)
-
-        messages = [
-            f"Faces: {self.face_count}",
-            f"Head: {self.head_status}",
-            f"Gaze: {self.gaze_status}",
-            f"Warnings: {self.exam_monitor.warning_count}",
-            f"Status: {activity}"
-        ]
-
-        for index, message in enumerate(messages):
-
-            cv2.putText(
-                image,
-                message,
-                (15, 30 + index * 30),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                color,
-                2
-            )
-
-        return av.VideoFrame.from_ndarray(
-            image,
-            format="bgr24"
-        )
+    async def recv_queued(self, frames):
+        """Discard outdated queued frames before analysis."""
+        return [self.recv(frames[-1])] if frames and not self.stopping.is_set() else []

@@ -1,0 +1,150 @@
+"""Synthetic detection, model provisioning and cloud configuration regressions."""
+import hashlib
+import io
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import cloud_models
+from dashboard_ui import browser_monitor
+from phone_detection import PhoneDetector
+from test_phone_v4 import prediction
+
+
+class PhoneRetryTests(unittest.TestCase):
+    def detector(self, browser):
+        with patch("phone_detection.YOLO"):
+            detector = PhoneDetector("n", 416, higher=640, prompt_retry=browser)
+        self.addCleanup(detector.close)
+        return detector
+
+    def test_browser_fallback_retry_confirms_on_next_independent_frame(self):
+        detector = self.detector(True)
+        frame = np.zeros((100, 200, 3), np.uint8)
+        detector.model.side_effect = [prediction(), prediction(.72),
+                                      prediction(), prediction(.85), prediction(),
+                                      prediction(.89)]
+        first, _ = detector._infer(frame, 18, None)
+        detector._observe(first, 10, "first")
+        self.assertFalse(detector.events)
+        second, _ = detector._infer(frame, 19, detector._anchor)
+        detector._observe(second, 10.35, "second")
+        self.assertEqual(len(detector.events), 1)
+        self.assertEqual(detector.first_hits, [10])
+        self.assertEqual(detector.events[0]["confidence"], .85)
+        self.assertFalse(detector._infer(frame, 20, detector._anchor)[0])
+        self.assertEqual(detector.model.call_count, 5)
+        fourth, _ = detector._infer(frame, 21, detector._anchor)
+        detector._observe(fourth, 10.95, "fourth")
+        self.assertEqual(len(detector.events), 1)
+        self.assertEqual(detector.event_spans[0][1], 10.95)
+        self.assertEqual((detector.conf_threshold, detector.confirm_threshold), (.15, .35))
+
+    def test_local_schedule_and_weak_fallback_unchanged(self):
+        frame = np.zeros((100, 200, 3), np.uint8)
+        for browser, score in ((False, .85), (True, .25)):
+            detector = self.detector(browser)
+            detector.model.side_effect = [prediction(), prediction(score), prediction()]
+            first, _ = detector._infer(frame, 18, None)
+            detector._observe(first, 1, "first")
+            second, _ = detector._infer(frame, 19, detector._anchor)
+            self.assertFalse(second)
+            self.assertEqual(detector.model.call_count, 3)
+            self.assertFalse(detector.events)
+
+    def test_browser_schedule_uses_frame_clock(self):
+        detector = self.detector(True)
+        detector._infer = lambda *args: ([], 5)
+        frame = np.zeros((80, 120, 3), np.uint8)
+        with patch("phone_detection.time.monotonic", return_value=101):
+            detector.detect_phone(frame, frame_stamp=100.9)
+        detector._job.result(timeout=2)
+        with patch("phone_detection.time.monotonic", return_value=101.4):
+            detector.detect_phone(frame, frame_stamp=101.1)
+            self.assertIsNone(detector._job)
+            self.assertEqual(detector._cycle, 1)
+            detector.detect_phone(frame, frame_stamp=101.25)
+            self.assertEqual(detector._cycle, 2)
+
+
+class ProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.payload = b"synthetic model bytes"
+        manifest = {"models/test.task": ("https://example.invalid/model", len(self.payload),
+                                         hashlib.sha256(self.payload).hexdigest())}
+        patcher = patch.object(cloud_models, "MODELS", manifest)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_verified_download_and_cache_reuse(self):
+        with patch("cloud_models.urlopen", return_value=io.BytesIO(self.payload)) as download:
+            cloud_models.ensure_models(self.root)
+            cloud_models.ensure_models(self.root)
+        download.assert_called_once()
+        self.assertEqual((self.root / "models/test.task").read_bytes(), self.payload)
+        self.assertFalse(list(self.root.rglob("*.part")))
+
+    def test_bad_download_and_network_failure_leave_no_artifact(self):
+        for response in (io.BytesIO(b"x" * len(self.payload)), io.BytesIO(self.payload + b"x")):
+            with patch("cloud_models.urlopen", return_value=response):
+                with self.assertRaises(cloud_models.ModelUnavailable):
+                    cloud_models.ensure_models(self.root)
+            self.assertFalse(list(self.root.rglob("*.part")))
+            self.assertFalse((self.root / "models/test.task").exists())
+        with patch("cloud_models.urlopen", side_effect=OSError("synthetic network failure")):
+            with self.assertRaisesRegex(cloud_models.ModelUnavailable, "unavailable"):
+                cloud_models.ensure_models(self.root)
+        self.assertFalse(list(self.root.rglob("*.part")))
+
+    def test_existing_unverified_file_is_not_replaced(self):
+        path = self.root / "models/test.task"
+        path.parent.mkdir()
+        path.write_bytes(b"unverified")
+        with patch("cloud_models.urlopen") as download:
+            with self.assertRaisesRegex(cloud_models.ModelUnavailable, "integrity"):
+                cloud_models.ensure_models(self.root)
+        download.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"unverified")
+
+
+class CloudConfigurationTests(unittest.TestCase):
+    def test_loopback_cloud_and_explicit_ice(self):
+        with patch.object(browser_monitor, "setting", return_value=None):
+            self.assertEqual(browser_monitor.rtc_configuration(), {"iceServers": []})
+            self.assertTrue(browser_monitor.rtc_configuration(cloud=True)["iceServers"])
+        raw = '[{"urls":["stun:stun.example.org:3478","turn:turn.example.org:3478"],"username":"trial","credential":"short-lived"}]'
+        with patch.object(browser_monitor, "setting", return_value=raw):
+            self.assertEqual(browser_monitor.rtc_configuration()["iceServers"][0]["username"], "trial")
+
+    def test_provider_and_invalid_configuration(self):
+        with patch.object(browser_monitor, "setting", side_effect=lambda name: {
+                "CLOUDFLARE_TURN_KEY_ID": "fake-id", "CLOUDFLARE_TURN_KEY_API_TOKEN": "fake-token",
+        }.get(name)):
+            self.assertIsNone(browser_monitor.rtc_configuration(cloud=True))
+        for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]'):
+            with patch.object(browser_monitor, "setting", return_value=raw):
+                with self.assertRaises(ValueError) as error:
+                    browser_monitor.rtc_configuration(cloud=True)
+                self.assertNotIn(raw, str(error.exception))
+
+    def test_cloud_entrypoint_is_synthetic_even_with_local_flag(self):
+        from streamlit.testing.v1 import AppTest
+        from dashboard_ui.theme import ROOT
+        with patch.dict(os.environ, PL_LOCAL="1", PL_WEBRTC_ICE_SERVERS="[]"), \
+                patch("services.portal.workspace", side_effect=AssertionError("Institutional access")):
+            app = AppTest.from_file(str(ROOT / "cloud/app.py"), default_timeout=30).run()
+        self.assertFalse(app.exception)
+        self.assertIn("Browser webcam trial", [header.value for header in app.header])
+        self.assertTrue(any(button.label == "Start browser examination" and button.disabled
+                            for button in app.button))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,7 +17,7 @@ class PhoneDetector:
     """One display-thread caller. Only the worker runs YOLO."""
 
     def __init__(self, variant="n", image_size=640, *, minimum=0.15,
-                 confirm=0.35, higher=768):
+                 confirm=0.35, higher=768, prompt_retry=False):
         if variant not in ("n", "s"):
             raise ValueError("Expected n or s")
         if image_size not in SIZES or higher not in (*SIZES, None):
@@ -68,6 +68,8 @@ class PhoneDetector:
         self._last_hit = float("-inf")
         self._cycle = 0
         self._retry = None
+        self.prompt_retry = prompt_retry
+        self._retry_next = False
         self._first = None
         self._count = 0
         self.inference_fps = self.latency_ms = 0.0
@@ -106,9 +108,11 @@ class PhoneDetector:
         source, size = "Full Frame", self.image_size
         boxes = predict(frame, size)
         weak = [(source, score) for _, score in boxes if score < self.confirm_threshold]
+        retry_now = self._retry_next
+        self._retry_next = False
         if boxes and boxes[0][1] >= self.confirm_threshold:
             self._retry = None
-        elif cycle % 3 == 0:
+        elif cycle % 3 == 0 or retry_now:
             view, label, resolution, offset, rotation, key = fallback(
                 frame, original, cycle, anchor, self._regions, self._retry,
                 self.image_size, self.higher)
@@ -117,6 +121,11 @@ class PhoneDetector:
             extra = predict(view, resolution, offset, rotation)
             weak.extend((label, score) for _, score in extra if score < self.confirm_threshold)
             self._retry = key if extra and extra[0][1] >= self.confirm_threshold else None
+            # A fallback-only hit needs a second independent frame. In the
+            # browser trial, give it one immediate retry before returning to
+            # the regular three-sample fallback schedule.
+            if self.prompt_retry and not retry_now and self._retry is not None:
+                self._retry_next = True
             if extra and (not boxes or extra[0][1] > boxes[0][1]):
                 boxes, source, size = extra, label, resolution
             elif not boxes:
@@ -206,6 +215,9 @@ class PhoneDetector:
         self.inference_fps = self._count / max(now - self._first, 1e-6)
         if self._discard_job:
             self._discard_job = False
+            if self.prompt_retry:
+                self._retry = None
+                self._retry_next = False
             return
         if now - self.last_check <= self.max_age:
             self._expire_track(self.last_check)
@@ -230,6 +242,9 @@ class PhoneDetector:
     def pause_tracking(self):
         """End temporal confirmation at the calibration boundary."""
         self._discard_job = self._job is not None
+        if self.prompt_retry and not self._discard_job:
+            self._retry = None
+            self._retry_next = False
         self._expire(float("inf"))
         self.status = "Detection Uncertain"
 
@@ -240,8 +255,10 @@ class PhoneDetector:
             self._collect()
         now = time.monotonic()
         self._expire(now)
-        if self._job is None and now - self.last_check >= self.check_interval:
-            self.last_check = now if frame_stamp is None else frame_stamp
+        stamp = now if frame_stamp is None else frame_stamp
+        schedule_at = stamp if self.prompt_retry else now
+        if self._job is None and schedule_at - self.last_check >= self.check_interval:
+            self.last_check = stamp
             if self._first is None:
                 self._first = now
             self._captured = captured_at or datetime.now().astimezone()
@@ -256,11 +273,14 @@ class PhoneDetector:
 
     def close(self):
         self._closed = True
-        self._pool.shutdown(wait=True)
-        if self._job is not None:
-            self._collect()
-        # The endpoint is the last matching sample, never the shutdown time.
-        self.confirmed = False
+        try:
+            self._pool.shutdown(wait=True)
+            if self._job is not None:
+                self._collect()
+        finally:
+            # The endpoint is the last matching sample, never the shutdown time.
+            self.confirmed = False
+            self.model = None
 
     def save_diagnostics(self, folder=None):
         """Export the last 500 weak scores separately from review observations."""

@@ -7,7 +7,7 @@ The local workstation starts at [`dashboard.py`](../dashboard.py). The dashboard
 ```mermaid
 flowchart TB
     Browser["Browser"] --> Dashboard["dashboard.py and dashboard_ui"]
-    Dashboard --> Access{"Local access checks"}
+    Dashboard --> Access{"Mode selection / local access checks"}
     Access -- "Demo" --> Demo["Synthetic fixtures and in-memory practice"]
     Access -- "Local sign-in" --> Portal["Portal and registry services"]
     Portal --> SQLite[("SQLite workspace")]
@@ -15,12 +15,16 @@ flowchart TB
     Portal --> Launch["Monitor launcher"]
     Launch --> Child["OpenCV monitor subprocess"]
     Host["Host webcam"] --> Child
-    Child --> Vision["MediaPipe, geometry, and YOLO worker"]
+    Access -- "Synthetic browser trial" --> RTC["WebRTC session adapter"]
+    Browser --> RTC
+    RTC --> Vision["Shared monitoring pipeline"]
+    RTC --> Trial["Session-local synthetic report"]
+    Child --> Vision
     Vision --> Analytics["Session analytics and episode aggregation"]
-    Vision --> Capture["Optional evidence writer"]
-    Analytics --> Raw["Review JSON and timeline CSV"]
-    Analytics --> SQLite
-    Analytics -.-> Mirror[("Optional MySQL mirror")]
+    Vision -- "Local consent only" --> Capture["Optional evidence writer"]
+    Analytics -- "Local finalization" --> Raw["Review JSON and timeline CSV"]
+    Analytics -- "Local finalization" --> SQLite
+    Analytics -. "Local finalization" .-> Mirror[("Optional MySQL mirror")]
     Capture --> JPEG["Session JPEGs"]
     Raw --> Reports
     Mirror -. "Administrator read" .-> Reports
@@ -35,10 +39,11 @@ flowchart TB
 | UI | `dashboard_ui/landing.py`, `accounts.py`, `overview.py`, and `sessions.py` present role-specific actions, metrics, reviews, and exports. |
 | Access and scope | [`access.py`](../services/access.py) checks the local request. [`portal.py`](../services/portal.py) validates tickets, roles, and assignment scope. |
 | Process boundary | [`monitor.py`](../services/monitor.py) launches the child without a shell, sends the request through stdin, and uses a local file lock to serialize camera access. The child revalidates the request. |
+| Capture and analysis | [`monitoring_pipeline.py`](../monitoring_pipeline.py) owns session-local models, frame processing, calibration and analytics. [`video_processor.py`](../video_processor.py) decodes WebRTC frames and serializes access to the same pipeline for a synthetic trial. |
 | Data boundary | The SQLite workspace owns identities and permissions. The raw reports hold measurements. Evidence resolution checks consent, authorization, and session references. The optional MySQL mirror uses a separate numeric ID. |
 | Rendering | [`data_service.py`](../services/data_service.py) loads and normalizes records and folds the audit into the display model. [`report_service.py`](../services/report_service.py) builds downloads in memory. |
 
-[`app.py`](../app.py) is an earlier Streamlit shell with placeholder camera controls. [`main.py`](../main.py) runs an early standalone face-count path. [`video_processor.py`](../video_processor.py) contains an experimental WebRTC processor and is outside the active dashboard execution path and its declared dependencies.
+[`app.py`](../app.py) is an earlier Streamlit shell with placeholder camera controls. [`main.py`](../main.py) runs an early standalone face-count path. The active browser trial is selected by `PL_BROWSER=1` with `PL_LOCAL=0` and is isolated from institutional accounts, reports and evidence.
 
 ## Database entity relationships
 
@@ -85,4 +90,4 @@ flowchart LR
     end
 ```
 
-Cloud hosting can serve the demo. The active camera path stays on the Windows workstation. A remote-browser capture design is future work and would need an integrated permission, transport, security, and failure-handling model.
+Cloud hosting can serve the synthetic demo. Phase 14A additionally implements the opt-in browser-camera trial on the shared computer vision pipeline. Its synthetic JSON is returned to the current Streamlit session in memory. Authenticated remote examination workflows and hosted validation are future work. See [Phase 14A](phase14a.md).

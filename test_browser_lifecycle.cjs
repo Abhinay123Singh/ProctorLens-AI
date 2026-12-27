@@ -1,0 +1,193 @@
+// Optional loopback integration check. Chrome uses generated media, never a physical camera.
+// Start the synthetic browser workspace on port 8502 before running this script.
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'proctorlens-fake-camera-'));
+const chrome = spawn(process.env.PL_CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', [
+    '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    '--no-first-run', '--disable-gpu', '--disable-background-networking', 'about:blank',
+], { windowsHide: true, stdio: 'ignore' });
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let socket, serial = 0;
+const pending = new Map();
+
+async function until(label, probe, timeout = 45000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+        if (await probe()) return;
+        await sleep(300);
+    }
+    throw Error(label + ' timed out');
+}
+
+function cdp(method, params = {}) {
+    return new Promise((resolve, reject) => {
+        const id = ++serial;
+        pending.set(id, { resolve, reject });
+        socket.send(JSON.stringify({ id, method, params }));
+    });
+}
+
+async function evaluate(expression) {
+    const result = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result.value;
+}
+
+const button = name => "Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()===" + JSON.stringify(name) + ")";
+const enabled = name => evaluate("Boolean(" + button(name) + " && !" + button(name) + ".disabled)");
+async function click(name) {
+    await until(name, () => enabled(name));
+    await evaluate(button(name) + ".click()");
+}
+
+async function clickCameraControl(label) {
+    const control = `Array.from(document.querySelectorAll('iframe')).map(f=>{
+        try { return Array.from(f.contentDocument.querySelectorAll('button')).find(b=>b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase())} ||
+            b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase().replace(' camera', ''))}); }
+        catch { return null; }
+    }).find(Boolean)`;
+    await until(label, () => evaluate(`Boolean(${control})`), 45000);
+    await evaluate(`${control}.click()`);
+}
+
+async function media() {
+    return evaluate("({tracks: window.__plMedia.tracks.map(t=>t.readyState), peers: window.__plMedia.peers.map(p=>p.connectionState)})");
+}
+
+async function verifyShutdown(trackCount, peerCount) {
+    await until('all browser camera tracks ended and peers closed', async () => {
+        const state = await media();
+        return state.tracks.length >= trackCount && state.peers.length >= peerCount &&
+            state.tracks.every(s => s === 'ended') && state.peers.every(s => s === 'closed');
+    }, 15000);
+    await until('acknowledged shutdown and report', async () =>
+        await evaluate("document.body.innerText.includes('Camera stopped') && document.body.innerText.includes('Download JSON report')"));
+    await until('new trial enabled', () => enabled('New browser trial'));
+    console.log('PASS: local media tracks ended, peer connections closed, report available', await media());
+}
+
+async function startTrial() {
+    await until('consent screen', () => evaluate("!!document.querySelector('input[type=checkbox]') && !!document.querySelector('[data-testid=stNumberInput] input') && !!" + button('Start browser examination')));
+    assert.equal(await enabled('Start browser examination'), false);
+    // Use a one-minute trial to exercise the genuine automatic deadline.
+    const numberInput = "document.querySelector('[data-testid=stNumberInput]')";
+    const current = await evaluate(numberInput + ".querySelector('input').value");
+    for (let duration = Number(current); duration > 1; duration--) {
+        await evaluate(numberInput + ".querySelector('button').click()");
+        await until('duration decreased', () => evaluate(numberInput + ".querySelector('input').value === " + JSON.stringify(String(duration - 1))), 10000);
+        await sleep(400);
+    }
+    await evaluate("document.querySelector('input[type=checkbox]').click()");
+    await click('Start browser examination');
+    await clickCameraControl('Start camera');
+    await until('active examination', () => enabled('Calibrate'), 65000);
+    await until('annotated stream', () => evaluate(`Array.from(document.querySelectorAll('iframe')).some(f=>{
+        try { const v=f.contentDocument.querySelector('video'); return v && v.videoWidth===1120 && v.currentTime>0; }
+        catch { return false; }
+    })`));
+    assert.equal(await evaluate(`${button('Stop Examination')}.getBoundingClientRect().top <
+        document.querySelector('iframe[title*="webrtc"]').getBoundingClientRect().top`), true);
+    const state = await media();
+    assert.ok(state.tracks.includes('live'), 'browser camera track must be live during monitoring');
+    assert.ok(state.peers.includes('connected'), 'browser peer must be connected');
+    return state;
+}
+
+async function run() {
+    const portFile = path.join(profile, 'DevToolsActivePort');
+    await until('Chrome debug port', () => fs.existsSync(portFile));
+    const port = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)[0];
+    const tabs = await (await fetch('http://127.0.0.1:' + port + '/json')).json();
+    socket = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    socket.onmessage = event => {
+        const msg = JSON.parse(event.data);
+        if (process.env.PL_BROWSER_TEST_DEBUG === '1' && msg.method === 'Runtime.consoleAPICalled') {
+            const args = msg.params.args;
+            const label = args[0]?.value;
+            if (label === 'connectionstatechange' || label === 'set component value' ||
+                label === 'Receive answer SDP' || label === 'RTCConfiguration:' ||
+                ['warning', 'error'].includes(msg.params.type)) {
+                console.log('Chrome:', label, args[1]?.value || '');
+            }
+        }
+        if (!pending.has(msg.id)) return;
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(Error(msg.error.message)); else resolve(msg.result);
+    };
+    await cdp('Page.enable');
+    await cdp('Runtime.enable');
+    // Retain references in the top document so hiding/unmounting an iframe
+    // cannot make a still-live camera track disappear from the assertion.
+    await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        try {
+            const log=window.top.__plMedia ||= {tracks:[],peers:[]};
+            const devices=navigator.mediaDevices;
+            if(devices && devices.getUserMedia){
+                const get=devices.getUserMedia.bind(devices);
+                devices.getUserMedia=async (...args)=>{
+                    const stream=await get(...args);
+                    log.tracks.push(...stream.getTracks());
+                    return stream;
+                };
+            }
+            if(window.RTCPeerConnection){
+                window.RTCPeerConnection=new Proxy(window.RTCPeerConnection,{
+                    construct(target,args){const peer=new target(...args);log.peers.push(peer);return peer;}
+                });
+            }
+        } catch {}
+    })()` });
+    await cdp('Page.navigate', { url: 'http://127.0.0.1:8502' });
+    await until('media instrumentation', () => evaluate("Boolean(window.__plMedia)"), 15000);
+    const first = await startTrial();
+    assert.equal(first.tracks.length, 1);
+    assert.equal(first.peers.length, 1);
+    if (process.env.PL_BROWSER_TEST_DISCONNECT_ONLY === '1') {
+        await clickCameraControl('Stop camera');
+        await verifyShutdown(first.tracks.length, first.peers.length);
+        assert.equal(await evaluate("document.body.innerText.includes('Browser camera disconnected')"), true);
+        console.log('PASS: browser-initiated media termination');
+        return;
+    }
+    await click('Calibrate');
+    await until('calibration pauses countdown', () => evaluate("document.body.innerText.includes('Remaining (paused)')"));
+    await until('calibration concludes and countdown resumes', () => evaluate("document.body.innerText.includes('Failed: too few valid samples') && !document.body.innerText.includes('Remaining (paused)')"), 20000);
+    await click('Stop Examination');
+    await verifyShutdown(first.tracks.length, first.peers.length);
+    await click('New browser trial');
+    const second = await startTrial();
+    assert.equal(second.tracks.length, first.tracks.length + 1);
+    assert.equal(second.peers.length, first.peers.length + 1);
+    await until('automatic time limit', () => evaluate("document.body.innerText.includes('Time limit reached')"), 80000);
+    await verifyShutdown(second.tracks.length, second.peers.length);
+    console.log('PASS: manual stop, calibration pause/resume, repeated trial, automatic timeout');
+}
+
+run().catch(async error => {
+    console.error(error.message);
+    if (socket?.readyState === 1) {
+        try { console.error(await evaluate('document.body.innerText.slice(0,1500)')); } catch {}
+        try { console.error(await evaluate("Array.from(document.querySelectorAll('iframe')).map(f=>{try{return f.contentDocument.body.innerText.slice(0,500)}catch{return f.title}})")); } catch {}
+        try { console.error(await media()); } catch {}
+    }
+    process.exitCode = 1;
+}).finally(async () => {
+    if (socket?.readyState === 1) {
+        socket.send(JSON.stringify({ id: ++serial, method: 'Browser.close' }));
+        socket.close();
+    }
+    chrome.kill();
+    await sleep(1000);
+    if (path.dirname(path.resolve(profile)) === path.resolve(os.tmpdir()) &&
+        path.basename(profile).startsWith('proctorlens-fake-camera-')) {
+        try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+    }
+});

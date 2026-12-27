@@ -60,6 +60,8 @@ A candidate signs in and starts an assignment scheduled for today. Streamlit val
 dashboard.py, dashboard_ui/    Streamlit entry point and views
 services/                      Access, persistence, and report services
 test_combined_phone.py         Active OpenCV monitor entry point
+monitoring_pipeline.py        Shared session analysis and calibration
+video_processor.py             Synthetic browser WebRTC adapter
 personal_calibration.py        Head and gaze calibration
 phone_detection.py             Asynchronous phone inference
 review_engine.py               Episode aggregation and review priorities
@@ -112,6 +114,9 @@ Set variables in the launching process. [The environment template](.env.example)
 | Variable | Meaning |
 | --- | --- |
 | `PL_LOCAL` | Set to `1` for authenticated loopback mode or `0` for the demo. |
+| `PL_BROWSER` | Set to `1` with `PL_LOCAL=0` for the opt-in synthetic browser webcam trial. |
+| `PL_WEBRTC_ICE_SERVERS` | JSON list of ICE servers for remote WebRTC connections. Defaults to an empty list for local loopback. |
+| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Optional server-side TURN provider credentials. Leave the explicit ICE list unset to use this integration. |
 | `PL_TIMEZONE` | Display timezone, default `Asia/Kolkata`. |
 | `PL_DB_HOST`, `PL_DB_PORT` | Optional MySQL endpoint, defaults `127.0.0.1` and `3306`. |
 | `PL_DB_NAME` | Existing MySQL schema, default `examguard_db`. |
@@ -130,7 +135,7 @@ SQLite initializes through the administrator setup. For MySQL, provision the exi
 ## Verification and performance
 
 ```bash
-python -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
+python -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics test_browser_webcam test_phase14b test_release_source
 python -m pip check
 ```
 
@@ -148,12 +153,20 @@ See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](d
 | --- | --- |
 | Windows workstation | Local Chrome or another modern browser, a physical webcam on the host, and private persistent storage for the SQLite database, reports, and evidence. |
 | Hosted dashboard demonstration | Use a clean source checkout and `requirements-dashboard.txt`. Set `PL_LOCAL=0` and run `python -m streamlit run dashboard.py --server.address 0.0.0.0 --server.port 8501` behind the host's HTTPS endpoint. Use synthetic data only. |
-| Remote candidate monitoring | The current monitor opens the Streamlit host's camera. A remote candidate camera requires a separately implemented and tested browser capture path. |
+| Browser webcam trial | Phase 14A accepts browser video via WebRTC in an explicitly enabled synthetic workspace. See [Phase 14A](docs/phase14a.md). |
+| Community Cloud synthetic browser trial | Phase 14B adds `cloud/app.py`, Linux CPU dependencies, pinned upstream model provisioning and TURN configuration. See [cloud deployment readiness](docs/phase14b.md) for setup, verification and remaining deployment requirements. |
+| Remote candidate monitoring | Requires authenticated browser session binding, durable storage, model provisioning, and hosted transport validation before use with institutional accounts. |
 
-The next engineering priorities are a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for local evidence. A browser-camera prototype would require permission handling, a transport design, and end-to-end timing and privacy validation. The current implementation is a portfolio workstation application and synthetic demo.
+The next engineering priorities are hosted validation of the synthetic browser trial, authenticated remote examination design, a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for evidence.
 
 ## Author
 
 **Abhinay Singh**
 
 [GitHub profile](https://github.com/Abhinay123Singh) · [Project repository](https://github.com/Abhinay123Singh/ProctorLens-AI) · [LinkedIn](https://www.linkedin.com/in/abhinaysingh-juet)
+
+## Licence and acknowledgements
+
+ProctorLens AI's original project source is licensed under the GNU Affero General Public License, version 3 ([AGPL-3.0-only](LICENSE)). Copyright (c) 2026 Abhinay Singh and ProctorLens AI contributors. [Project notices](NOTICE) and [third-party acknowledgements](THIRD_PARTY_NOTICES.md) identify the upstream libraries and pretrained models, including Ultralytics YOLO11 and Google MediaPipe, which retain their own licence terms.
+
+The hosted browser demonstration uses synthetic candidate identities and live, consented camera processing without saving images or recordings or accessing institutional records. It is educational portfolio software. Observations require human review, and labelled detection accuracy and hosted performance remain unverified. The cloud interface offers the corresponding source at the immutable deployed GitHub revision. See [Phase 14C](docs/phase14c.md) for release configuration.

@@ -3,3 +3,5 @@ opencv-python
 mediapipe
 numpy
 ultralytics
+streamlit-webrtc>=0.79.1,<0.80
+av>=19.1,<20

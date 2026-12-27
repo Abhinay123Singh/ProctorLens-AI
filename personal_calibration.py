@@ -13,12 +13,13 @@ def baseline(values, minimum, maximum):
 class PersonalCalibration:
     duration = 10
 
-    def __init__(self, head, gaze):
+    def __init__(self, head, gaze, *, control="C"):
         self.head = head
         self.gaze = gaze
         self.started = None
         self.samples = []
-        self.message = "C: calibrate for 10s"
+        self.control = control
+        self.message = "C: calibrate for 10s" if control == "C" else "Select Calibrate for 10s"
         self.success = None
 
     @property
@@ -59,13 +60,13 @@ class PersonalCalibration:
 
     def _finish(self):
         if len(self.samples) < 20 or len({int(t) for t, _, _ in self.samples}) < 7:
-            return "Failed: too few valid samples. C: retry"
+            return f"Failed: too few valid samples. {self.control}: retry"
         _, heads, eyes = zip(*self.samples)
         h, tolerance, h_noise = baseline(heads, 0.10, 0.15)
         g, sensitivity, g_noise = baseline(eyes, 0.05, 0.09)
         if (not 0.40 <= h <= 0.60 or not 0.38 <= g <= 0.62
                 or h_noise > 0.05 or g_noise > 0.045):
-            return "Failed: look steadily at center. C: retry"
+            return f"Failed: look steadily at center. {self.control}: retry"
 
         # Commit both detectors together only after all checks pass.
         self.head.left_threshold = h - tolerance
@@ -73,4 +74,4 @@ class PersonalCalibration:
         self.gaze.center_ratio = g
         self.gaze.sensitivity = sensitivity
         self.success = True
-        return "Calibration successful. C: recalibrate"
+        return f"Calibration successful. {self.control}: recalibrate"

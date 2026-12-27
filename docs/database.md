@@ -2,6 +2,8 @@
 
 SQLite is the source of truth for identity, scheduling, assignment scope, consent, and review. Canonical local JSON and CSV hold raw observations and grouped timeline episodes. Session JPEGs remain on disk. MySQL optionally mirrors a completed run and its observations.
 
+The Phase 14A synthetic browser trial has no database or evidence access. Its report is retained in memory for the current Streamlit session and can be downloaded as JSON. Authenticated examination persistence remains on the local workstation.
+
 ## SQLite schema
 
 The schema comes from [`services/registry.py`](../services/registry.py) and [`services/portal.py`](../services/portal.py). The file is `.proctorlens/workspace.sqlite3`.

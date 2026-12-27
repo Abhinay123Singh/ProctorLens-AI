@@ -24,6 +24,10 @@ def main():
     st.set_page_config(page_title="ProctorLens AI",page_icon=str(ROOT/"assets"/"logo.svg"),
                        layout="wide",initial_sidebar_state="auto")
     style()
+    from dashboard_ui import browser_monitor
+    if browser_monitor.enabled():
+        browser_monitor.render()
+        return
     local = local_allowed(st)
     page = st.session_state.setdefault("page","Home")
     if page=="Sign in" and local:
