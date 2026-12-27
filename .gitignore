@@ -38,6 +38,9 @@ backups/
 
 # Private database exports
 *.sql
+*.sql.*
+*.dump
+*.dump.*
 
 # Legacy experimental snapshots
 *_pre_adaptive.py

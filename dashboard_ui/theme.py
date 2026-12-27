@@ -33,6 +33,7 @@ def style():
     [data-testid=stSidebar] [data-testid=stSidebarUserContent]{padding:1.2rem}
     [data-testid=stSidebar] .stButton button{justify-content:flex-start;padding:.6rem .85rem}
     [data-testid=stSidebar] .stButton button>div{justify-content:flex-start}
+    [data-testid=stText]{white-space:pre-wrap;overflow-wrap:anywhere}
     [data-testid=stSidebar] .brand{margin-bottom:22px}
     [data-testid=stSidebar] [data-testid=stVerticalBlock]{gap:.32rem}
     [data-testid=stSidebar] .eyebrow{margin:18px 0 7px 10px}

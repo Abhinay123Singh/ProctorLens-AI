@@ -211,7 +211,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(saved["evidence"], row["evidence"])
             self.assertEqual(float(saved["duration"]), row["duration"])
 
-    def simulate_combined_session(self):
+    def simulate_combined_session(self, visibility=None):
         script = self.root / "test_combined_phone.py"
         script.write_bytes(Path(__file__).with_name(script.name).read_bytes())
         camera = MagicMock()
@@ -249,9 +249,13 @@ class EvidenceTests(unittest.TestCase):
             stack.enter_context(patch("builtins.input", side_effect=["Synthetic", "YES"]))
             stack.enter_context(patch("cv2.VideoCapture", return_value=camera))
             stack.enter_context(patch("cv2.waitKey", side_effect=wait))
+            stack.enter_context(patch("cv2.getWindowProperty", side_effect=visibility, return_value=1))
             for method in ("namedWindow", "resizeWindow", "imshow", "destroyAllWindows"):
                 stack.enter_context(patch("cv2." + method))
             runpy.run_path(str(script))
+            camera.release.assert_called_once()
+            hands.close.assert_called_once()
+            vision.FaceLandmarker.create_from_options.return_value.close.assert_called_once()
         reports = self.root / "reports"
         return json.loads(next(reports.glob("review_summary_*.json")).read_text()), db
 

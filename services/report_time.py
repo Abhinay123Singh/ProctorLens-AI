@@ -18,7 +18,10 @@ def local_clock(value):
         zone = ZoneInfo(os.getenv("PL_TIMEZONE", "Asia/Kolkata"))
     except (ZoneInfoNotFoundError, ValueError):
         zone = timezone(timedelta(hours=5, minutes=30))
-    return stamp.astimezone(zone).isoformat(sep=" ", timespec="milliseconds")
+    try:
+        return stamp.astimezone(zone).isoformat(sep=" ", timespec="milliseconds")
+    except (ValueError, OverflowError):
+        return str(value)
 
 
 def chronological_key(value):

@@ -7,6 +7,8 @@ from .report_time import chronological_key
 
 
 def numeric(value):
+    if isinstance(value, bool):
+        return None
     try:
         n = float(value)
         return n if math.isfinite(n) and n >= 0 else None
@@ -20,6 +22,8 @@ def normalize(row, index):
         item["started_at"] = item["event_started_at"]
     for key in ("duration", "confidence", "start_s", "end_s"):
         item[key] = numeric(item.get(key))
+    if item["confidence"] is not None and item["confidence"] > 1:
+        item["confidence"] = None
     if "frequency" in item:
         frequency = numeric(item["frequency"])
         item["frequency"] = int(frequency) if frequency is not None else None
@@ -62,14 +66,17 @@ def hide_evidence(record):
                 event.update(evidence=[], evidence_status="Consent not granted")
 
 
-def load(root):
+def load(root, session_id=None):
     folder = root / "reports"
     problems, result = [], {}
+    if session_id is not None and not safe_id(session_id):
+        return result, problems
     if folder.resolve() != folder.absolute():
         return result, ["Redirected report directory skipped."]
     for pattern, prefix in (("review_summary_*.json","review_summary_"),
                             ("review_timeline_*.csv","review_timeline_")):
-        for file in folder.glob(pattern):
+        files = folder.glob(pattern if session_id is None else pattern.replace("*", str(session_id)))
+        for file in files:
             sid = file.stem[len(prefix):]
             try:
                 if not safe_id(sid) or file.is_symlink() or file.stat().st_size > 25_000_000:
@@ -141,7 +148,7 @@ def mysql_sessions(records, reserved_ids=()):
                               FROM exam_sessions""")
             sessions = db.cursor.fetchall()
             db.cursor.execute("""SELECT session_id,event_time,event_name,duration,confidence
-                              FROM exam_events ORDER BY session_id,event_time""")
+                              FROM exam_events ORDER BY session_id,event_time,event_name,duration,confidence""")
             mirrored = {str(r.get("mysql_session_id")) for r in records.values()
                         if r.get("mysql_server") == server}
             pending = {}
@@ -160,12 +167,25 @@ def mysql_sessions(records, reserved_ids=()):
             for key, stamp, name, duration, score in db.cursor.fetchall():
                 if str(key) in keys:
                     rows = pending[keys[str(key)]]["timeline"]
-                    rows.append(normalize(dict(event=name,time=str(stamp),duration=duration,
+                    rows.append(normalize(dict(event=name,time=str(stamp) if stamp is not None else None,duration=duration,
                                                confidence=float(score)/100 if score is not None else None),len(rows)+1))
+            for record in pending.values():
+                record["raw_event_count"] = len(record["timeline"])
         records.update(pending)
         return "MySQL + local reports"
     except Exception:
         return "MySQL unavailable · local reports"
+
+
+def review_counts(record):
+    episodes = len(record["timeline"])
+    pending = sum(e.get("state", "Pending review") == "Pending review" for e in record["timeline"])
+    raw = numeric(record.get("raw_event_count"))
+    merged = record.get("duplicates_merged")
+    if merged is None and raw is not None and record.get("unique_episodes") is not None and raw >= episodes:
+        merged = int(raw) - episodes
+    return dict(raw_event_count=int(raw) if raw is not None else None, unique_episodes=episodes,
+                duplicates_merged=merged, reviewed_count=episodes-pending, pending_count=pending)
 
 
 def decorate(records, audit):

@@ -43,7 +43,7 @@ def monitor(resources):
     from phone_detection import PhoneDetector
     from event_timeline import EventTimeline
     from evidence_capture import EvidenceCapture
-    from database import mirror
+    from database import mirror_once
     from services.data_service import durations
     root = Path(__file__).resolve().parent
     # Load face detection model
@@ -100,7 +100,8 @@ def monitor(resources):
 
     # Start camera
     camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    resources.callback(camera.release)
+    camera_cleanup = resources.enter_context(ExitStack())
+    camera_cleanup.callback(camera.release)
 
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -135,7 +136,7 @@ def monitor(resources):
     end_reason = "Monitoring error"
     camera_failed_at = None
     try:
-        resources.callback(cv2.destroyAllWindows)
+        camera_cleanup.callback(cv2.destroyAllWindows)
 
         cv2.namedWindow(
             window_name,
@@ -273,7 +274,7 @@ def monitor(resources):
 
             else:
 
-                analyzer = GestureAnalyzer()
+                analyzer.reset()
 
                 changes = 0
                 pattern = []
@@ -414,9 +415,20 @@ def monitor(resources):
             )
 
             key = cv2.waitKey(1) & 0xFF
+            try:
+                visible = cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE)
+            except cv2.error:
+                visible = -1
+            if visible < 1:
+                end_reason = "Camera window closed"
+                break
 
             if key in (ord("c"), ord("C")):
                 requested = time.monotonic()
+                if workspace_request and not portal.remaining(
+                        start_time + analytics.paused_at(requested),snapshot["minutes"],requested):
+                    end_reason = "Time limit reached"
+                    break
                 if analytics.request(requested):
                     calibration.start(requested)
                     phone_detector.pause_tracking()
@@ -437,6 +449,10 @@ def monitor(resources):
         if camera_failed_at is not None:
             analytics.records.append(dict(event="Camera interruption",
                                           start_s=session_end - start_time, duration=None))
+        try:
+            camera_cleanup.close()
+        except Exception as error:
+            print("Camera cleanup failed",type(error).__name__)
         try:
             phone_cleanup.close()
             phone_detector.save_diagnostics(root / "reports")
@@ -464,7 +480,7 @@ def monitor(resources):
             exam_rows = [r for r in summary["observations"] if r["event_id"].startswith("exam-")]
             phone_rows = [r for r in summary["observations"] if r["event_id"].startswith("phone-")]
             print("Analytics observations including context:", summary["raw_event_count"])
-            summary.update(mirror(summary, candidate_name, exam_monitor.warning_count, len(phone_rows)))
+            summary.update(mirror_once(root,summary,candidate_name,exam_monitor.warning_count,len(phone_rows)))
             print("MySQL:", {"saved": "Mirror committed", "failed": "Mirror could not be confirmed",
                              "local": "Local report mode"}[summary["mysql_status"]])
             try:

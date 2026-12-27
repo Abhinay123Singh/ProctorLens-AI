@@ -130,11 +130,11 @@ SQLite initializes through the administrator setup. For MySQL, provision the exi
 ## Verification and performance
 
 ```bash
-python -B -m unittest test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
+python -B -m unittest test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
 python -m pip check
 ```
 
-Phase 11 recorded **82 tests passed, zero failures or skips**, and no broken package requirements. The camera and MySQL paths in those tests used simulated hardware and driver responses. A separate manual workstation run recorded **13.96 webcam FPS**, **99.30 ms mean phone inference latency**, and **zero recorded frame interruptions**. These are measurements from one run. Labeled model-accuracy results and an authenticated live MySQL check remain unverified. See [test coverage and reproducible benchmark commands](docs/testing.md).
+See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](docs/testing.md). Automated camera and MySQL coverage uses simulated hardware and driver responses. A separate manual workstation run recorded **13.96 webcam FPS**, **99.30 ms mean phone inference latency**, and **zero recorded frame interruptions**. These are measurements from one run. Labeled model-accuracy results and an authenticated live MySQL recheck remain unverified.
 
 ## Screenshots
 

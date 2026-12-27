@@ -301,9 +301,13 @@ def scope(db,u):
 
 def reports(root,token):
     from .data_service import load,mysql_sessions,decorate,hide_evidence
+    from .evidence_service import resolve
     with authorized(root,token,ADMIN,STAFF) as (db,u):
         allowed = scope(db,u)
         consent = dict(db.execute("SELECT session,consent FROM runs").fetchall())
+        captures = {}
+        for sid, ref in db.execute("SELECT session,reference FROM captures"):
+            captures.setdefault(sid, set()).add(ref)
         reserved = {row[0] for row in db.execute("SELECT session FROM exams")}
     _,links,audit = registry.read(root)
     records,errors = load(root)
@@ -313,24 +317,39 @@ def reports(root,token):
         if allowed is not None and sid not in allowed:
             continue
         row.update(links.get(sid,{}))
+        row["session_id"] = sid
         if consent.get(sid) == 0:
             hide_evidence(row)
+        elif sid in consent:
+            linked = captures.get(sid, set())
+            for event in row["timeline"]:
+                event["evidence"] = [ref for ref in event["evidence"] if ref in linked]
+            row["evidence_references"] = sorted({ref for event in row["timeline"] for ref in event["evidence"]})
+            row["evidence_count"] = sum(resolve(root,sid,ref) is not None for ref in row["evidence_references"])
         row["reviewer_remarks"] = [a["remarks"] for a in audit if a["session"]==sid]
         rows.append(row)
     return decorate(rows,audit),source,errors if allowed is None else []
 
 def review(root,token,sid,episode,state,remarks):
+    if state not in registry.STATES or not isinstance(remarks, str) or not remarks.strip() or len(remarks)>2000:
+        raise ValueError("Choose a decision and enter up to 2,000 characters.")
+    sid, episode = str(sid), str(episode)
+    records, _, _ = reports(root,token)
+    record = next((row for row in records if row["session_id"] == sid),None)
+    if record is None:
+        raise PermissionError("This session is unavailable.")
+    if not any(str(event["id"]) == episode for event in record["timeline"]):
+        raise ValueError("This observation is unavailable.")
     with authorized(root,token,ADMIN,STAFF) as (db,u):
         allowed = scope(db,u)
         if allowed is not None and str(sid) not in allowed:
             raise PermissionError
-        if state not in registry.STATES or not remarks.strip() or len(remarks)>2000:
-            raise ValueError("Choose a decision and enter up to 2,000 characters.")
         db.execute("""INSERT INTO reviews(session,episode,state,remarks,reviewer,recorded_at)
                     VALUES(?,?,?,?,?,?)""",(str(sid),str(episode),state,remarks.strip(),u["email"],
                     datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
 def evidence(root,token,record,ref,thumb=False):
+    from .data_service import load
     from .evidence_service import image
     with authorized(root,token,ADMIN,STAFF) as (db,u):
         allowed = scope(db,u)
@@ -340,8 +359,9 @@ def evidence(root,token,record,ref,thumb=False):
         run = db.execute("SELECT consent FROM runs WHERE session=?",(sid,)).fetchone()
         if run is not None and not run["consent"]:
             return None
-        if allowed is not None and not db.execute(
+        if (run is not None or allowed is not None) and not db.execute(
                 "SELECT 1 FROM captures WHERE session=? AND reference=?",(sid,ref)).fetchone():
-            raise PermissionError
-        return image(root,record,ref,thumb)
+            return None
+    canonical = load(root,sid)[0].get(sid)
+    return image(root,canonical,ref,thumb) if canonical else None
 

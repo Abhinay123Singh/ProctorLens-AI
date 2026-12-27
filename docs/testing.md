@@ -5,12 +5,13 @@
 Run from the repository root with the full Python dependencies installed. Place `yolo11n.pt` in the project root. Some tests patch model loading but the detector still checks for the weight file before constructing the model.
 
 ```bash
-python -B -m unittest -v test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
+python -B -m unittest -v test_phase12 test_phase11 test_phase10 test_phase9 test_dashboard test_personal_calibration test_phase7 test_phone_v3 test_phone_v4 test_review_engine test_session_analytics
 python -m pip check
 ```
 
 | Suite | Tests | Coverage |
 | --- | ---: | --- |
+| [Phase 12](../test_phase12.py) | 7 | Nested interval coverage, interrupted calibration, mirror deduplication, review persistence, export privacy and pagination, window cleanup, rerun navigation |
 | [Phase 11](../test_phase11.py) | 7 | Simulated MySQL commit, rollback, fallback and collisions, duration, timestamp semantics, phone expiry timing |
 | [Phase 10](../test_phase10.py) | 3 | Calibration pause and repetition, legacy time values, report structure, preview and consent |
 | [Phase 9](../test_phase9.py) | 13 | Authentication, access boundaries, assignments, candidate email transactions, Excel, simulated candidate runs with and without photos |

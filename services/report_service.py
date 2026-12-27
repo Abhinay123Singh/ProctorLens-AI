@@ -2,9 +2,11 @@
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
 import csv
+import json
 from collections import Counter
 from .report_time import local_clock
-from .data_service import DURATION_FIELDS, durations
+from .data_service import DURATION_FIELDS, durations, normalize, review_counts
+from .evidence_service import safe_id, valid_reference
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -31,9 +33,10 @@ def csv_bytes(record):
             "end_s","started_at","confirmed_at","ended_at","captured_at","evidence_status",
             "confirmation_processed_at")
     metadata = ("candidate_id","candidate","institution","exam","subject",
-                "session_duration_s","minutes","raw_event_count","calibration_status")
+                "session_duration_s","minutes","calibration_status","status")
+    counters = review_counts(record)
     keys += metadata + ("session_started_at","event_started_at","planned_duration_s","active_duration_s","pause_s",
-                        "mysql_status","end_reason")
+                        "mysql_status","end_reason",*counters)
     timing = durations(record)
     writer.writerow(keys)
     for event in record["timeline"]:
@@ -41,6 +44,7 @@ def csv_bytes(record):
         row = {**event, **{k:latest.get(k) for k in ("reviewer","remarks","recorded_at")},
                "session_id":record["session_id"], "evidence":" | ".join(export_refs(record, event))}
         row.update({k:record.get(k) for k in metadata})
+        row.update(counters)
         row.update(timing, started_at=record.get("started_at"),
                    session_started_at=local_clock(record.get("started_at")),
                    event_started_at=local_clock(event.get("started_at")),
@@ -57,7 +61,53 @@ def csv_bytes(record):
 
 
 def export_refs(record, event):
-    return [] if record.get("automatic_evidence_consent") is False else event.get("evidence", [])
+    if record.get("automatic_evidence_consent") is False:
+        return []
+    return [ref for ref in event.get("evidence", []) if valid_reference(record["session_id"],ref)]
+
+
+def export_name(record):
+    sid = record["session_id"]
+    if not safe_id(sid):
+        raise ValueError("Invalid report session identifier.")
+    return f"ProctorLens_{sid}"
+
+
+def json_view(record):
+    fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at",
+              "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
+              "pause_s", "frame_gaps", "average_webcam_fps", "average_phone_latency_ms",
+              "automatic_evidence_consent", "evidence_count", "monitoring_pauses", "notice")
+    event_fields = ("id", "event_id", "event_ids", "event", "family", "time", "start_s", "end_s",
+                    "duration", "confidence", "priority", "explanation", "frequency", "evidence_status",
+                    "started_at", "confirmed_at", "ended_at", "confirmation_processed_at", "captured_at",
+                    "state", "reviewer", "remarks", "recorded_at")
+    report = {k: record[k] for k in fields if k in record}
+    report.update(durations(record), **review_counts(record))
+    refs = {ref for event in record["timeline"] for ref in export_refs(record,event)}
+    report["evidence_references"] = sorted(refs)
+    report["audit"] = [{k: a[k] for k in ("episode","reviewer","state","remarks","recorded_at")}
+                       for a in record["audit"]]
+    report["calibration_attempts"] = [
+        {key: attempt[key] for key in ("status","reason","start_s","end_s","pause_s","started_at","ended_at")
+         if key in attempt} for attempt in record.get("calibration_attempts") or [] if isinstance(attempt,dict)
+    ]
+    for key in ("timeline","observations"):
+        report[key] = []
+        for i, event in enumerate(record.get(key) or [], 1):
+            if not isinstance(event, dict):
+                continue
+            normalized = normalize(event,i)
+            row = {k: normalized[k] for k in event_fields if k in normalized}
+            row["evidence"] = [ref for ref in export_refs(record,normalized) if ref in refs]
+            if record.get("automatic_evidence_consent") is False:
+                row.update(captured_at=None, evidence_status="Consent not granted")
+            report[key].append(row)
+    return report
+
+
+def json_bytes(record):
+    return json.dumps(json_view(record),ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8")
 
 
 def pdf(record, evidence_images=()):
@@ -86,13 +136,15 @@ def pdf(record, evidence_images=()):
     for label, key in (("Candidate ID","candidate_id"),("Session","session_id"),("Started","started_at"),("Candidate","candidate"),
                        ("Institution","institution"),("Exam","exam"),("Subject","subject"),
                        ("Review status","status"),("MySQL mirror","mysql_status"),("Ended","end_reason"),
-                       ("Observations","raw_event_count"),("Webcam FPS","average_webcam_fps"),
+                       ("Webcam FPS","average_webcam_fps"),
                        ("Phone inference (ms)","average_phone_latency_ms")):
         value = local_clock(record.get(key)) if key=="started_at" else record.get(key)
         details.append([p(label),p(display(value))])
     timing = durations(record)
+    for key, value in review_counts(record).items():
+        details.append([p(key.replace("_"," ").capitalize()),p(display(value))])
     details.extend([p(label), p(display(timing[key], " s"))] for label, key in DURATION_FIELDS)
-    content.append(Table(details,colWidths=[135,380],style=[
+    content.append(Table(details,colWidths=[135,368],splitInRow=1,style=[
         ("ROWBACKGROUNDS",(0,0),(-1,-1),[colors.white,colors.HexColor("#F1F5FA")]),
         ("VALIGN",(0,0),(-1,-1),"TOP")]))
     counts = record.get("calibration_counts")
@@ -110,7 +162,7 @@ def pdf(record, evidence_images=()):
                                     e["state"],"Consent not granted" if record.get("automatic_evidence_consent") is False
                                     else e.get("evidence_status") or "Unavailable"]])
     rows[0] = [p(label) for label in (*rows[0],"Evidence")]
-    table = Table(rows,colWidths=[106,90,55,63,93,108],repeatRows=1)
+    table = Table(rows,colWidths=[106,89,55,63,90,100],repeatRows=1,splitInRow=1)
     table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#D9F3F0")),
                                ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F1F5FA")]),
                                ("VALIGN",(0,0),(-1,-1),"TOP")]))
@@ -125,7 +177,7 @@ def pdf(record, evidence_images=()):
                         p(a["remarks"]), Spacer(1,5)])
     if not record["audit"]:
         content.append(p("No review decisions recorded."))
-    if evidence_images and record.get("automatic_evidence_consent") is not False:
+    if evidence_images and not record.get("synthetic") and any(export_refs(record,e) for e in record["timeline"]):
         content.append(Paragraph("Authorized evidence previews",heading))
         for label, thumbnail in evidence_images:
             png = BytesIO()
@@ -143,25 +195,33 @@ def xlsx(record):
     from openpyxl.utils import get_column_letter
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     book = Workbook()
+    def append(ws, values):
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value,str) else value for value in values])
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value,str):
+                cell.data_type = "s"
+
     sheet = book.active
     sheet.title = "Session"
-    sheet.append(["ProctorLens AI","Session summary"])
+    append(sheet,["ProctorLens AI","Session summary"])
     for key in ("candidate_id","candidate","institution","exam","subject","session_id","started_at",
-                "raw_event_count","calibration_status","status","evidence_count","mysql_status","end_reason",
+                "calibration_status","status","evidence_count","mysql_status","end_reason",
                 "average_webcam_fps","average_phone_latency_ms"):
         value = local_clock(record.get(key)) if key == "started_at" else record.get(key)
-        sheet.append([key.replace("_"," ").title(),value if value is not None else "Unavailable"])
+        append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
+    for key, value in review_counts(record).items():
+        append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
     timing = durations(record)
     for label, key in DURATION_FIELDS:
         value = timing[key]
-        sheet.append([f"{label} (s)", value if value is not None else "Unavailable"])
+        append(sheet,[f"{label} (s)", value if value is not None else "Unavailable"])
     events = book.create_sheet("Observations")
     events.append(["ID","Local start time","Observation","Duration (s)","Confidence","Priority","Decision","Evidence",
                    "Start offset (s)","End offset (s)","Confirming frame","Capture","Evidence status",
                    "Confirmation processed","Event end","Reviewer","Remarks","Review recorded"])
     for e in record["timeline"]:
         duration = e.get("duration")
-        events.append([str(e["id"]),local_clock(e.get("started_at")) or e.get("time"),e["event"],
+        append(events,[str(e["id"]),local_clock(e.get("started_at")) or e.get("time"),e["event"],
                        duration,e.get("confidence"),e.get("priority") or "Unrated",e["state"],
                        "\n".join(export_refs(record, e)),e.get("start_s"),e.get("end_s"),
                        local_clock(e.get("confirmed_at")),
@@ -178,11 +238,11 @@ def xlsx(record):
     audit = book.create_sheet("Reviews")
     audit.append(["Observation","Reviewer","Decision","Remarks","Recorded"])
     for a in record["audit"]:
-        audit.append([a[k] for k in ("episode","reviewer","state","remarks")]+[local_clock(a["recorded_at"])])
+        append(audit,[a[k] for k in ("episode","reviewer","state","remarks")]+[local_clock(a["recorded_at"])])
     analytics = book.create_sheet("Analytics")
     analytics.append(["Observation","Episodes"])
     for event,count in sorted(Counter(e["event"] for e in record["timeline"]).items()):
-        analytics.append([event,count])
+        append(analytics,[event,count])
     if analytics.max_row>1:
         chart = BarChart()
         chart.title = "Observation episodes"
@@ -190,16 +250,13 @@ def xlsx(record):
         chart.set_categories(Reference(analytics,min_col=1,min_row=2,max_row=analytics.max_row))
         analytics.add_chart(chart,"D2")
     for status,count in sorted((record.get("calibration_counts") or {}).items()):
-        analytics.append(["Calibration · "+status,count])
+        append(analytics,["Calibration · "+status,count])
     for ws in book:
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
         for col in ws.columns:
             width = 16
             for cell in col:
-                if isinstance(cell.value,str):
-                    cell.value = ILLEGAL_CHARACTERS_RE.sub("",cell.value)
-                    cell.data_type = "s"
                 width = max(width,len(str(cell.value))+4)
                 cell.alignment = Alignment(vertical="top",wrap_text=True)
                 if cell.row==1:

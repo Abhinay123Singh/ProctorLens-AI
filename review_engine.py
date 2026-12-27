@@ -18,7 +18,7 @@ def covered(intervals):
     end = None
     total = 0
     for start, stop in sorted(intervals):
-        total += stop - (start if end is None else max(start, end))
+        total += max(0, stop - (start if end is None else max(start, end)))
         end = stop if end is None else max(end, stop)
     return round(total, 3) if end is not None else None
 

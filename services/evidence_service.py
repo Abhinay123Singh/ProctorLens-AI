@@ -9,12 +9,16 @@ def safe_id(value):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", str(value))) and value is not None
 
 
-def resolve(root, session_id, reference):
+def valid_reference(session_id, reference):
     if not safe_id(session_id) or not isinstance(reference, str):
-        return None
+        return False
     prefix = f"evidence/session_{session_id}/"
-    if not reference.startswith(prefix) or not re.fullmatch(
-            r"[a-zA-Z0-9_-]{1,180}\.jpe?g", reference[len(prefix):], re.I):
+    return reference.startswith(prefix) and bool(re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,180}\.jpe?g", reference[len(prefix):], re.I))
+
+
+def resolve(root, session_id, reference):
+    if not valid_reference(session_id, reference):
         return None
     path = Path(root).resolve() / reference
     try:

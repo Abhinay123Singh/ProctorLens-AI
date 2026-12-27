@@ -1,13 +1,11 @@
-﻿import json
 import pandas as pd
 import streamlit as st
 from .components import clock, cards, button
 from .theme import intro, ROOT
-from services.report_service import display, percent, pdf, csv_bytes
+from services.report_service import display, percent, pdf, csv_bytes, export_name, json_bytes, json_view, xlsx
 from services import registry, portal
-from services.report_service import xlsx
 from services.report_time import local_clock
-from services.data_service import DURATION_FIELDS, durations
+from services.data_service import DURATION_FIELDS, durations, review_counts
 
 
 def event_time(event):
@@ -52,9 +50,13 @@ def choose(records):
     lookup = {s["session_id"]:s for s in records}
     ids = list(lookup)
     current = st.session_state.get("selected")
-    sid = st.selectbox("Session",ids,index=ids.index(current) if current in ids else 0,
+    key = "pick_"+st.session_state.page
+    def select():
+        st.session_state.selected = st.session_state[key]
+    st.session_state[key] = current if current in lookup else ids[0]
+    sid = st.selectbox("Session",ids,index=None,
                        format_func=lambda k:" · ".join(str(x) for x in [k,lookup[k].get("candidate"),lookup[k].get("exam")] if x),
-                       key="pick_"+st.session_state.page)
+                       key=key,on_change=select)
     st.session_state.selected = sid
     return lookup[sid]
 
@@ -93,12 +95,26 @@ def detail(s):
                     st.text("Evidence: " + ", ".join(e["evidence"]))
     with calibration:
         if s.get("calibration_attempts"):
-            st.dataframe(pd.DataFrame(s["calibration_attempts"]),hide_index=True,width="stretch")
+            attempts = [{**row, **{key: local_clock(row.get(key)) for key in ("started_at", "ended_at")}}
+                        for row in s["calibration_attempts"] if isinstance(row,dict)]
+            st.dataframe(pd.DataFrame(attempts),hide_index=True,width="stretch")
         else:
             st.caption("No calibration attempts recorded.")
     with context:
         for key in ("candidate_id","candidate","institution","exam","subject","raw_event_count","automatic_evidence_consent"):
             st.text(f"{key.replace('_',' ').title()}   ·   {display(s.get(key))}")
+
+
+def show_audit(entries):
+    st.subheader("Session audit trail")
+    if not entries:
+        st.caption("No decisions recorded yet.")
+        return
+    rows = [{"Episode": row["episode"], "Decision": row["state"], "Reviewer": row["reviewer"],
+             "Remarks": row["remarks"], "Recorded": local_clock(row["recorded_at"])} for row in entries]
+    st.dataframe(pd.DataFrame(rows),hide_index=True,width="stretch",column_config={
+        "Remarks": st.column_config.TextColumn(width="large"),
+    })
 
 
 def review(s,demo):
@@ -108,14 +124,14 @@ def review(s,demo):
         return
     pending = [e for e in s["timeline"] if e["state"]=="Pending review"]
     reviewed = [e for e in s["timeline"] if e["state"]!="Pending review"]
-    st.progress(len(reviewed)/len(s["timeline"]),text=f"{len(s['timeline'])} review items · {len(reviewed)} reviewed · {len(pending)} pending")
+    counts = review_counts(s)
+    st.progress(len(reviewed)/len(s["timeline"]),text=f"{counts['unique_episodes']} review episodes · {counts['reviewed_count']} reviewed · {counts['pending_count']} pending")
     view = st.radio("Show observations",["All","Pending","Reviewed"],horizontal=True)
     options = {"All":s["timeline"],"Pending":pending,"Reviewed":reviewed}[view]
     e = st.selectbox("Observation",options,format_func=lambda x:f"{x['id']} · {x['event']} · {x['state']}")
     if e is None:
         st.info("No observations in this view.")
-        if s["audit"]:
-            st.dataframe(pd.DataFrame(s["audit"]),hide_index=True,width="stretch")
+        show_audit(s["audit"])
         return
     with st.container(border=True):
         st.text(e.get("explanation") or "Review this observation with its surrounding context.")
@@ -146,23 +162,21 @@ def review(s,demo):
                     portal.review(ROOT,st.session_state.token,s["session_id"],e["id"],state,remarks)
                 st.session_state.flash = "Review added to the audit trail."
                 st.rerun()
-    st.subheader("Session audit trail")
-    if s["audit"]:
-        st.dataframe(pd.DataFrame(s["audit"]),hide_index=True,width="stretch")
-    else:
-        st.caption("No decisions recorded yet.")
+    show_audit(s["audit"])
 
 
 def downloads(s,demo):
     intro("Exports","Reports","Review report contents and download a local copy.")
-    st.text(f"Session {s['session_id']}   ·   {s['status']}   ·   {len(s['timeline'])} timeline entries")
+    counts = review_counts(s)
+    st.text(f"Session {s['session_id']} · {s['status']}",width="stretch")
+    st.caption(f"{display(counts['raw_event_count'])} raw events · {counts['unique_episodes']} review episodes")
     if demo:
         st.info("Downloads are restricted to the local workspace. Explore the sample report below.")
     else:
-        base = "ProctorLens_"+s["session_id"]
+        base = export_name(s)
         previews = []
         if any(e["evidence"] for e in s["timeline"]) and st.checkbox(
-                "Include up to 12 authorized evidence previews in the PDF"):
+                "Include up to 12 authorized evidence previews in the PDF",key=f"pdf_previews_{s['session_id']}"):
             for e,ref in [(e,ref) for e in s["timeline"] for ref in e["evidence"]][:12]:
                 thumb = portal.evidence(ROOT,st.session_state.token,s,ref,True)
                 if thumb is not None:
@@ -171,11 +185,11 @@ def downloads(s,demo):
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         for column,label,ext,mime,content in zip(st.columns(3),("PDF report","CSV timeline","JSON session"),
                 ("pdf","csv","json"),("application/pdf","text/csv","application/json"),
-                (pdf(s,previews),csv_bytes(s),json.dumps(s,indent=2).encode())):
+                (pdf(s,previews),csv_bytes(s),json_bytes(s))):
             column.download_button(label,content,base+"."+ext,mime,icon=":material/download:",width="stretch")
     st.caption("Human review is mandatory. No automatic misconduct decisions.")
     with st.expander("Session report preview",expanded=demo):
-        st.json(s,expanded=1)
+        st.json(json_view(s),expanded=1)
 
 
 def gallery(s,demo):

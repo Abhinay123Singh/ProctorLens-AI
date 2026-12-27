@@ -24,7 +24,7 @@ def cards(items, features=False):
         if features:
             text += f'<b>{escape(title)}</b><div class="muted">{escape(value)}</div>'
         else:
-            text += f'<div class="num">{escape(str(value if value is not None else "â€”"))}</div><div class="muted">{escape(title)}</div>'
+            text += f'<div class="num">{escape(str(value if value is not None else "—"))}</div><div class="muted">{escape(title)}</div>'
         text += "</div>"
     st.html(text+"</div>")
 
@@ -42,7 +42,7 @@ def button(text, page, key, sid=None, primary=False, icon="arrow_forward"):
 
 def clock(seconds):
     if seconds is None:
-        return "â€”"
+        return "—"
     m,s = divmod(round(seconds),60)
     return f"{m//60}h {m%60:02}m" if m>=60 else f"{m}m {s:02}s"
 

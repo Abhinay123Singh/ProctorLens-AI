@@ -20,6 +20,7 @@ The schema comes from [`services/registry.py`](../services/registry.py) and [`se
 | `runs` | `session` PK and FK to exams, `assignment` unique FK to assignments, `started`, `completed`, `seconds`, `observations`, `calibration`, `consent` |
 | `captures` | Composite PK `(session, reference)`, `session` FK to runs, `reference` relative path |
 | `reviews` | `id` integer PK, `session`, `episode`, `state`, `remarks`, `reviewer`, `recorded_at`. The session, episode, and reviewer are logical references. |
+| `mysql_attempts` | `session` text PK, `result` JSON receipt or null while the outcome is unconfirmed. Created on the first configured mirror attempt. |
 
 The schema declares foreign keys. The connection factory does not explicitly enable SQLite foreign-key enforcement, so the application also relies on explicit checks and unique constraints. It uses parameterized SQL and scoped transactions for operations such as account and candidate email updates. See the [entity diagram](architecture.md#database-entity-relationships).
 
@@ -42,6 +43,8 @@ Raw observations in `reports/review_summary_<session>.json` retain event IDs, ti
 
 Both tables must be InnoDB. The repository supplies the adapter and schema checks. It does not supply authoritative MySQL DDL or assert an event-table PK or FK constraint that was not inspected live. The [adapter](../database.py) checks the expected schema, inserts the session and observations, updates completion, and commits as one transaction. The local report records `saved`, `failed`, or `local` and can be written when the mirror is unavailable. Dashboard lookups associate a confirmed mirror using the server/schema identity and MySQL ID, keeping ambiguous collisions separate.
 
+Before upgrading an existing workstation, stop Streamlit and the camera monitor, then back up `.proctorlens/`, `reports/`, and `evidence/` together. Phase 12 creates the optional SQLite attempt table on demand and leaves existing records intact. There is no MySQL schema migration. A local claim survives process restarts and prevents submitting the same UUID twice from that workspace. If a connection fails or the outcome is ambiguous, keep the receipt and reconcile the live database before any manual intervention. The application does not automatically resend claimed sessions.
+
 ### MySQL validation
 
 Set the endpoint, schema, user, and password in the process environment. For PowerShell, use an interactive credential prompt.
@@ -54,6 +57,8 @@ $env:PL_DB_PASSWORD = $mysqlCredential.GetNetworkCredential().Password
 ```
 
 The default check reads schema metadata and verifies that required columns are accessible. Use only a dedicated pre-provisioned schema ending in `_test` for the optional synthetic transaction check.
+
+Run `python verify_mysql.py --audit` with the normal read credentials to inspect the declared session foreign key, orphan count, and aggregate session-to-event mapping without changing data. The workstation adapter uses a UTC MySQL connection. Existing naive values retain their original representation in the dashboard.
 
 ```powershell
 $env:PL_DB_NAME = 'examguard_test'

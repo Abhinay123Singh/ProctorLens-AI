@@ -1,7 +1,9 @@
 ﻿"""Optional MySQL mirror. The local workspace owns application session IDs."""
 import os
+import json
+import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pymysql
 
@@ -19,7 +21,7 @@ class Database:
             port=int(os.getenv("PL_DB_PORT", "3306")),
             database=os.getenv("PL_DB_NAME", "examguard_db"),
             connect_timeout=4, read_timeout=8, write_timeout=8,
-            autocommit=False,
+            autocommit=False, init_command="SET time_zone = '+00:00'",
         )
         try:
             self.cursor = self.connection.cursor()
@@ -109,7 +111,9 @@ def mirror(summary, candidate, warnings, phone_count):
         with Database() as db:
             db.check_schema()
             server = db.identity()
-            started = datetime.fromisoformat(summary["started_at"]).replace(tzinfo=None)
+            started = datetime.fromisoformat(summary["started_at"])
+            if started.utcoffset() is not None:
+                started = started.astimezone(timezone.utc).replace(tzinfo=None)
             ended = started + timedelta(seconds=summary["session_duration_s"])
             with db.transaction():
                 sid = db.create_session(candidate, started)
@@ -128,3 +132,33 @@ def mirror(summary, candidate, warnings, phone_count):
         return dict(mysql_status="saved", mysql_session_id=sid, mysql_server=server)
     except (pymysql.MySQLError, OSError, ValueError, RuntimeError):
         return dict(mysql_status="failed")
+
+
+def mirror_once(root, summary, candidate, warnings, phone_count):
+    """Persist a claim before sending a session to MySQL, including across restarts."""
+    from services.registry import connection
+
+    if not configured():
+        return dict(mysql_status="local")
+    sid = summary["session_id"]
+    try:
+        with connection(root) as local:
+            local.execute("""CREATE TABLE IF NOT EXISTS mysql_attempts (
+                             session TEXT PRIMARY KEY, result TEXT)""")
+            claim = local.execute(
+                "INSERT INTO mysql_attempts(session) VALUES(?) ON CONFLICT(session) DO NOTHING", (sid,)
+            )
+            if claim.rowcount == 0:
+                receipt = local.execute("SELECT result FROM mysql_attempts WHERE session=?", (sid,)).fetchone()
+                return json.loads(receipt["result"]) if receipt["result"] else dict(mysql_status="failed")
+    except (sqlite3.Error, OSError, ValueError):
+        return dict(mysql_status="failed")
+
+    # An interrupted or ambiguous attempt keeps its claim. Never retry it automatically.
+    result = mirror(summary,candidate,warnings,phone_count)
+    try:
+        with connection(root) as local:
+            local.execute("UPDATE mysql_attempts SET result=? WHERE session=?", (json.dumps(result),sid))
+    except (sqlite3.Error, OSError):
+        pass
+    return result
