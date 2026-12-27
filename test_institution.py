@@ -95,3 +95,14 @@ def test_transaction_rolls_back_and_reconnects_after_interruption():
             pass
     connection.commit.assert_called_once()
     assert connection.close.call_count == 2
+
+
+def test_idempotent_read_retries_only_transient_failures():
+    transient = institution_db.StorageUnavailable("read interrupted", transient=True)
+    lookup = Mock(side_effect=[transient, "recovered"])
+    assert institution_db.read_with_retry(lookup) == "recovered"
+    assert lookup.call_count == 2
+    permanent = Mock(side_effect=institution_db.StorageUnavailable("invalid database trust"))
+    with pytest.raises(institution_db.StorageUnavailable):
+        institution_db.read_with_retry(permanent)
+    permanent.assert_called_once()

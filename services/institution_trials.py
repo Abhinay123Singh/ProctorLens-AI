@@ -8,7 +8,7 @@ import time
 from . import portal
 from .data_service import decorate, hide_evidence, normalize
 from .evidence_service import safe_id
-from .institution_db import StorageUnavailable
+from .institution_db import StorageUnavailable, read_with_retry
 
 
 MAX_MINUTES = 120
@@ -49,8 +49,12 @@ class BrowserRun:
         self.assignment = assignment
         self.secret = secrets.token_urlsafe(32)
         self.session = None
-        with portal.authorized(store, token, portal.STUDENT) as (db, user):
-            self.minutes = eligible(db, user, assignment)["minutes"]
+
+        self.minutes = read_with_retry(self._preflight)
+
+    def _preflight(self):
+        with portal.authorized(self.store, self.token, portal.STUDENT) as (db, user):
+            return eligible(db, user, self.assignment)["minutes"]
 
     def start(self, session, _evidence_consent):
         if self.session is not None or not safe_id(session):

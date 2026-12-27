@@ -14,6 +14,20 @@ logger = logging.getLogger(__name__)
 class StorageUnavailable(RuntimeError):
     """A database failure with a safe message for both logs and browsers."""
 
+    def __init__(self, message, *, transient=False):
+        super().__init__(message)
+        self.transient = transient
+
+
+def read_with_retry(operation, *args):
+    """Retry one idempotent lookup after a transient connection or lock failure."""
+    try:
+        return operation(*args)
+    except StorageUnavailable as error:
+        if not error.transient:
+            raise
+    return operation(*args)
+
 
 @dataclass(frozen=True)
 class InstitutionStore:
@@ -51,7 +65,7 @@ class InstitutionStore:
             connection = pymysql.connect(host=self.host, port=self.port, database=self.name,
                                          user=self.user, password=self.password, ssl=tls,
                                          charset="utf8mb4", cursorclass=DictCursor, autocommit=False,
-                                         connect_timeout=4, read_timeout=6, write_timeout=6,
+                                         connect_timeout=4, read_timeout=10, write_timeout=8,
                                          init_command="SET time_zone = '+00:00', innodb_lock_wait_timeout = 4")
             with connection.cursor() as cursor:
                 cursor.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
@@ -65,7 +79,8 @@ class InstitutionStore:
                 _rollback(connection)
             code = error.args[0] if error.args and isinstance(error.args[0], int) else "unavailable"
             logger.warning("Institutional database error while %s (%s)", stage, code)
-            raise StorageUnavailable("Institutional storage is unavailable. Please retry or contact your administrator.") from None
+            raise StorageUnavailable("Institutional storage is unavailable. Please retry or contact your administrator.",
+                                     transient=code in (1205, 1213, 2003, 2006, 2013)) from None
         except BaseException:
             if connection is not None:
                 _rollback(connection)

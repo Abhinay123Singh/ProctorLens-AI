@@ -203,7 +203,6 @@ def private_downloads(record):
     """Deliver export bytes over the authorized session, with no public media URL."""
     from base64 import b64encode
     from html import escape
-    from streamlit.components.v1 import html
 
     base = export_name(record)
     links = []
@@ -216,7 +215,7 @@ def private_downloads(record):
         encoded = b64encode(content).decode("ascii")
         name = escape(f"{base}.{extension}", quote=True)
         links.append(f'<a download="{name}" href="data:{mime};base64,{encoded}">{label}</a>')
-    html("""<!doctype html><meta charset="utf-8"><style>
+    st.iframe("""<!doctype html><meta charset="utf-8"><style>
       body { margin: 0; display: flex; flex-wrap: wrap; gap: .6rem; font: 1rem system-ui; }
       a { color: #fff; background: #14665f; padding: .55rem .8rem; border-radius: .35rem; }
       a:focus-visible { outline: 3px solid #5aa2da; outline-offset: 2px; }

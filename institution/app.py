@@ -152,7 +152,7 @@ def main():
     if not token:
         login(store)
         return
-    user, people, rows, users = portal.workspace(store, token)
+    user, people, rows, users = institution_db.read_with_retry(portal.workspace, store, token)
     if not st.session_state.get("institution_browser"):
         accounts.profile(user, token, root=store)
     if "flash" in st.session_state:
@@ -182,5 +182,7 @@ if __name__ == "__main__":
             active[0].request_stop("Institutional database connection interrupted", interrupted=True)
         logger.warning("Institutional database operation unavailable")
         st.error(str(error))
+        if st.button("Retry database connection"):
+            st.rerun()
     except ValueError as error:
         st.error(str(error))
