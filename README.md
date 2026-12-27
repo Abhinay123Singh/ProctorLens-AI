@@ -179,7 +179,7 @@ SQLite initializes through the administrator setup. For MySQL, provision the exi
 ## Verification and performance
 
 ```bash
-python -m pip install pytest==8.4.2
+python -m pip install pytest==9.2.0
 python -m pytest -q
 python -m pip check
 ```

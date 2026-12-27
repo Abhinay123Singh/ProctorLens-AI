@@ -5,7 +5,7 @@
 Run from the repository root with the full Python dependencies installed. Place `yolo11n.pt` in the project root. Some tests patch model loading but the detector still checks for the weight file before constructing the model.
 
 ```bash
-python -m pip install pytest==8.4.2
+python -m pip install pytest==9.2.0
 python -m pytest -q
 python -m pip check
 ```
