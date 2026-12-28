@@ -134,6 +134,7 @@ def render(staff, candidate, webcam_url, repository):
         try:
             if role == portal.STUDENT:
                 brand()
+                st.link_button("Open live webcam trial", webcam_url, icon=":material/videocam:")
                 candidate(store, token, people[0], rows)
             else:
                 staff(store, token, user, people, rows, users)

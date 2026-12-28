@@ -188,6 +188,23 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertTrue(processor.status()["started"])
         self.assertFalse(processor.status()["reconnecting"])
 
+    def test_one_controlled_retry_can_receive_first_frame_without_starting_another_exam(self):
+        processor = self.processor()
+        processor.reconnect = True
+        processor.on_ended()
+        with processor.lock:
+            processor.created -= 40
+        self.assertTrue(processor.allow_camera_retry())
+        self.assertFalse(processor.allow_camera_retry())
+        self.assertGreater(processor.status()["recovery_seconds"], 5)
+        self.assertFalse(processor.status()["started"])
+        processor.recv(self.frame())
+        self.assertTrue(processor.status()["started"])
+        self.assertFalse(processor.status()["reconnecting"])
+        self.assertFalse(processor.status()["media_ended"])
+        processor.stop()
+        self.face.close.assert_called_once()
+
     def test_late_first_frame_cannot_admit_an_expired_trial(self):
         processor = self.processor()
         processor.reconnect = True

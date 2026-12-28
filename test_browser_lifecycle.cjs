@@ -65,6 +65,17 @@ async function media() {
     return evaluate("({tracks: window.__plMedia.tracks.map(t=>t.readyState), peers: window.__plMedia.peers.map(p=>p.connectionState)})");
 }
 
+async function videoCounters() {
+    return evaluate(`(async () => {
+        const stats = [...(await window.__plMedia.peers.at(-1).getStats()).values()];
+        const out = stats.find(item => item.type === 'outbound-rtp' && item.kind === 'video');
+        const incoming = stats.find(item => item.type === 'inbound-rtp' && item.kind === 'video');
+        const {width, height} = window.__plMedia.tracks.at(-1).getSettings();
+        return {width, height, time: incoming.timestamp, sent: out.bytesSent, received: incoming.bytesReceived,
+                frames: incoming.framesDecoded};
+    })()`);
+}
+
 async function verifyShutdown(trackCount, peerCount) {
     await until('all browser camera tracks ended and peers closed', async () => {
         const state = await media();
@@ -233,6 +244,38 @@ async function run() {
     await cdp('Page.navigate', { url: appUrl });
     await until('media instrumentation', () => evaluate("Boolean(window.__plMedia)"), 15000);
     if (institutional) await signIn();
+    if (process.env.PL_BROWSER_TEST_TURNIX_RETRY === '1') {
+        await evaluate("window.__plMedia.startupError = {name:'NotAllowedError', message:'Test first-frame retry'}");
+        await openTrial();
+        assert.equal(await enabled('Calibrate'), false);
+        await click('Retry camera connection');
+        await until('fresh camera route', () => evaluate("document.body.innerText.includes('Camera route prepared')"), 15000);
+        await evaluate('delete window.__plMedia.startupError');
+        await clickCameraControl('Start camera', 8000);
+        await until('replacement peer delivers camera frames', () => enabled('Calibrate'), 20000);
+        const active = await media();
+        assert.equal(active.tracks.length, 1);
+        assert.ok(active.peers.slice(0, -1).every(state => state === 'closed'));
+        assert.equal(await evaluate("window.__plMedia.peers.at(-1).getConfiguration().iceServers[0].username"), 'mock-turnix-2');
+        const delivered = await annotatedFrames();
+        await until('annotated frames advance after retry', async () => (await annotatedFrames()) > delivered + 5, 8000);
+        if (process.env.PL_BROWSER_TEST_NETWORK_SAMPLE === '1') {
+            const before = await videoCounters();
+            await sleep(4000);
+            const after = await videoCounters();
+            const seconds = (after.time - before.time) / 1000;
+            console.log('Generated loopback video during a four-second sample', {
+                width: after.width, height: after.height,
+                outgoingKbps: Math.round((after.sent - before.sent) * 8 / seconds / 1000),
+                annotatedKbps: Math.round((after.received - before.received) * 8 / seconds / 1000),
+                annotatedFps: Math.round((after.frames - before.frames) / seconds * 10) / 10,
+            });
+        }
+        await click('Stop Examination');
+        await verifyShutdown(active.tracks.length, active.peers.length);
+        console.log('PASS: first-frame retry acquired fresh mock Turnix credentials, restored the preview and closed media');
+        return;
+    }
     if (!institutional && process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
         await checkCameraStartupFailure('NotAllowedError', 'Test permission denied');
         await checkCameraStartupFailure('NotFoundError', 'Test camera missing');

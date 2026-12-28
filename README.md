@@ -184,7 +184,7 @@ Set variables in the launching process. [The environment template](.env.example)
 | `PL_BROWSER` | Set to `1` with `PL_LOCAL=0` for the opt-in synthetic browser webcam trial. |
 | `PL_WEBRTC_ICE_SERVERS` | Optional JSON list of STUN/TURN servers. Hosted entry points use STUN by default. Set `[]` for loopback testing. Use short-lived credentials in any explicit TURN entry because the browser receives this list. |
 | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Server-side TURN provider secrets. Leave the explicit ICE list unset. |
-| `PL_TURN_PROVIDER`, `METERED_TURN_DOMAIN`, `METERED_TURN_CREDENTIAL_API_KEY` | Optional server-side Metered configuration for an existing approved relay. See the deployment runbook for preserving an existing explicit ICE configuration. |
+| `PL_TURN_PROVIDER`, `TURNIX_API_TOKEN` | Select `turnix` and store the project token in server secrets for a live-camera app. |
 | `PL_INSTITUTION_ENABLED`, `PL_INSTITUTION_DB_*` | Enable the separate workspace and set its verified-TLS MySQL connection. See the environment template for the database and CA settings. |
 | `PL_EVIDENCE_RETENTION_DAYS` | Optional workstation limit on serving stored JPEGs, measured from each file’s modification time. Set `0` to disable serving JPEGs. |
 | `PL_TIMEZONE` | Display timezone, default `Asia/Kolkata`. |
@@ -212,6 +212,20 @@ python -m pip check
 ```
 
 Phase 17 passed **166 tests and 4 subtests** on the Windows development checkout. Verified-TLS MySQL 8.4.9 tests used disposable schemas. Local generated-camera tests covered preview continuity through calibration and recovered failures. In a short processor-only sweep, one admitted session processed **11.87–12.06 FPS** and used **485–523 MiB** of sampled process memory. Extra simultaneous requests received a busy response. The strict dependency audit still reports Pillow CVE-2026-137940. Hosted physical-camera acceptance remains pending. [Phase 17 verification and performance](PHASE_17_FINAL_REPORT.md)
+
+### Turnix webcam deployment
+
+The [live webcam app](https://proctorlens-ai.streamlit.app/) runs `cloud/app.py` from `feature/cloud-webcam`. The [fictional dashboard](https://proctorlens-ai-dashboard.streamlit.app/) runs `institution/app.py` from `feature/fullstack-cloud-deployment` and links to the webcam app. The dashboard demo needs no TURN token. A separate restricted `institution/app.py` deployment can use Turnix for authenticated candidate exams.
+
+
+```toml
+PL_TURN_PROVIDER = "turnix"
+TURNIX_API_TOKEN = "PASTE_YOUR_REAL_API_TOKEN_HERE"
+```
+
+Save these two entries as top-level Streamlit Secrets on the live webcam app. Remove the exhausted Metered ICE override from that app. Streamlit sends only the temporary ICE credentials to the browser. Direct and relayed WebRTC carry one camera track to the CPU monitoring pipeline and return one annotated track. The default capture is 640×480 at 12 FPS ideal, capped at 15 FPS, with audio disabled. Turnix advertises 10 GB of relay traffic per monthly billing period for the free plan and refuses new credentials when the allowance is exhausted. [Turnix free plan](https://turnix.io/) · [Deployment, verification and troubleshooting](docs/deployment.md#turnix-settings-for-live-webcam-apps)
+
+Phase 18 passed 182 Python tests and 18 subtests on this branch, plus generated-camera first-frame recovery in Chrome and Edge with mocked Turnix issuance. On the public branch, a four-second loopback sample at 640×480 delivered 11.7 annotated FPS and used 218 kbps outbound and 401 kbps inbound video payload. At 480×360 with a 10 FPS target, the sample delivered 9.2 annotated FPS and used 177 kbps outbound and 390 kbps inbound. These samples measure local media performance. Detection accuracy under reduced capture settings and hosted physical-camera acceptance still require consented live tests.
 
 ## Screenshots
 

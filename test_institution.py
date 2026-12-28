@@ -74,6 +74,8 @@ def test_host_override_blocks_real_institution_but_allows_fictional_workflow(dis
         click("Schedule examination")
         click("Home")
         click("Explore Candidate")
+        live_trial = next(link for link in app.get("link_button") if link.proto.label == "Open live webcam trial")
+        assert live_trial.proto.url == "https://proctorlens-ai.streamlit.app/"
         assert any("Algebra check" in str(table.value) for table in app.dataframe)
         assignment = next(widget for widget in app.selectbox if widget.label == "Assignment")
         assert assignment.value["exam"] == "Algebra check"

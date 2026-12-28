@@ -106,13 +106,14 @@ def candidate(store, token, person, rows):
                  exam["day"] != datetime.now(timezone.utc).date().isoformat()):
         try:
             run = institution_trials.BrowserRun(store, token, exam["id"], consent=consent)
-            config = browser_monitor.rtc_configuration(cloud=True, long_running=run.minutes > 45)
+            transport = browser_monitor.prepare_camera(cloud=True, long_running=run.minutes > 45)
             with st.spinner("Preparing monitoring models…"):
-                processor = ExamVideoProcessor(ROOT, consent=consent, cloud=True, institutional=run)
+                processor = ExamVideoProcessor(ROOT, consent=consent, cloud=True, institutional=run,
+                                               recover_setup=transport.cache is not None)
         except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
             st.error(str(error))
             return
-        st.session_state.institution_browser = (processor, browser_monitor.BrowserTransport(), config)
+        st.session_state.institution_browser = (processor, transport)
         st.rerun()
 
 
@@ -190,6 +191,8 @@ def institutional_workspace():
         # monitoring. Keep the camera and save controls mounted during DB outages.
         def reset():
             del st.session_state.institution_browser
+            if active[1].cache:
+                active[1].cache.discard()
 
         st.header("My examinations")
         browser_monitor.render_active(*active, reset, institutional=True, remote=True)
