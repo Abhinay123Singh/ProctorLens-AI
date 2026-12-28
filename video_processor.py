@@ -253,6 +253,7 @@ class ExamVideoProcessor:
                         self.error = "Browser camera frame exceeds the supported resolution."
                         self._finish("Unsupported camera resolution", now=now)
                         return self._preview(frame, None)
+                    pixels = frame.to_ndarray(format="bgr24")
                     if not self.started:
                         self.pipeline.start(False, snapshot=self.snapshot)
                         self.started = True
@@ -266,7 +267,7 @@ class ExamVideoProcessor:
                         if calibrate:
                             self.pipeline.request_calibration(now)
                         self.last_frame = now
-                        image = self.pipeline.process(frame.to_ndarray(format="bgr24"))
+                        image = self.pipeline.process(pixels)
                         self._publish(time.monotonic())
                 except Exception as error:
                     self.error = f"Browser frame processing failed ({type(error).__name__})."

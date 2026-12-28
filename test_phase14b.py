@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -184,15 +185,73 @@ class CloudConfigurationTests(unittest.TestCase):
             self.assertEqual(browser_monitor.rtc_configuration()["iceServers"][0]["username"], "trial")
 
     def test_provider_and_invalid_configuration(self):
-        with patch.object(browser_monitor, "setting", side_effect=lambda name: {
-                "CLOUDFLARE_TURN_KEY_ID": "fake-id", "CLOUDFLARE_TURN_KEY_API_TOKEN": "fake-token",
-        }.get(name)):
-            self.assertIsNone(browser_monitor.rtc_configuration(cloud=True))
-        for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]'):
+        settings = {"PL_WEBRTC_ICE_SERVERS": "", "CLOUDFLARE_TURN_KEY_ID": "fake-id",
+                    "CLOUDFLARE_TURN_KEY_API_TOKEN": "fake-token"}
+        first = [{"urls": "turn:relay.example.org:3478", "username": "first", "credential": "first-credential"}]
+        next_trial = [dict(first[0], username="second", credential="second-credential")]
+        with patch.object(browser_monitor, "setting", side_effect=settings.get), \
+                patch("streamlit_webrtc.get_cloudflare_ice_servers",
+                      side_effect=[first, next_trial, ValueError("private detail"),
+                                   [{"urls": "stun:relay.example.org"}]]) as provider:
+            self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": first})
+            self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": next_trial})
+            for _ in range(2):
+                with self.assertLogs(browser_monitor.__name__, level="WARNING") as logs, \
+                        self.assertRaisesRegex(ValueError, "camera relay is unavailable") as error:
+                    browser_monitor.rtc_configuration(cloud=True)
+                self.assertNotIn("private detail", str(error.exception) + str(logs.output))
+            self.assertEqual(provider.call_args.args, ("fake-id", "fake-token"))
+            with patch.dict(settings, PL_WEBRTC_ICE_SERVERS="[]"):
+                provider.reset_mock()
+                self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": []})
+                provider.assert_not_called()
+        for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]',
+                    '[{"urls":"turn:relay.example.org:3478"}]'):
             with patch.object(browser_monitor, "setting", return_value=raw):
                 with self.assertRaises(ValueError) as error:
                     browser_monitor.rtc_configuration(cloud=True)
                 self.assertNotIn(raw, str(error.exception))
+
+        for key, token in (("trial-id", None), (None, "trial-token"), ("", "")):
+            with self.subTest(configured=(key is not None, token is not None)), \
+                    patch.object(browser_monitor, "setting", side_effect={
+                        "CLOUDFLARE_TURN_KEY_ID": key, "CLOUDFLARE_TURN_KEY_API_TOKEN": token,
+                    }.get), self.assertRaisesRegex(ValueError, "Configure both"):
+                browser_monitor.rtc_configuration(cloud=True)
+
+    def test_cloudflare_issuance_and_aiortc_relay_selection(self):
+        from aiortc.rtcicetransport import connection_kwargs
+        from streamlit_webrtc import get_cloudflare_ice_servers
+        from streamlit_webrtc.config import compile_rtc_configuration
+        from streamlit_webrtc.credentials import CLOUDFLARE_CRED_CACHE_TTL, CLOUDFLARE_CRED_TTL
+
+        tls = "turns:turn.cloudflare.com:443?transport=tcp"
+        udp = "turn:turn.cloudflare.com:3478?transport=udp"
+        stun = "stun:stun.cloudflare.com:3478"
+        ice = [{"urls": [stun]}, {"urls": [udp, tls], "username": "trial-user", "credential": "trial-password"}]
+        settings = {"CLOUDFLARE_TURN_KEY_ID": "synthetic-test-id", "CLOUDFLARE_TURN_KEY_API_TOKEN": "synthetic-token"}
+        get_cloudflare_ice_servers.clear()
+        self.addCleanup(get_cloudflare_ice_servers.clear)
+        with patch.object(browser_monitor, "setting", side_effect=settings.get), \
+                patch("streamlit_webrtc.credentials.urllib.request.urlopen") as open_request:
+            response = open_request.return_value.__enter__.return_value
+            response.status = 201
+            response.read.return_value = json.dumps({"iceServers": ice}).encode()
+            config = browser_monitor.rtc_configuration(cloud=True)
+        request = open_request.call_args.args[0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.full_url, "https://rtc.live.cloudflare.com/v1/turn/keys/"
+                                           "synthetic-test-id/credentials/generate-ice-servers")
+        self.assertEqual(request.get_header("Authorization"), "Bearer synthetic-token")
+        self.assertEqual(json.loads(request.data), {"ttl": CLOUDFLARE_CRED_TTL})
+        self.assertGreater(CLOUDFLARE_CRED_TTL - CLOUDFLARE_CRED_CACHE_TTL, 10 * 60)
+        self.assertEqual(config["iceServers"][0]["urls"], [tls, udp])
+        self.assertEqual(config["iceServers"][1]["urls"], [stun])
+        self.assertNotIn("synthetic-token", json.dumps(config))
+        server = connection_kwargs(compile_rtc_configuration(config).iceServers)
+        self.assertEqual(server["turn_server"], ("turn.cloudflare.com", 443))
+        self.assertEqual(server["turn_transport"], "tcp")
+        self.assertTrue(server["turn_ssl"])
 
     def test_cloud_entrypoint_is_synthetic_even_with_local_flag(self):
         from streamlit.testing.v1 import AppTest

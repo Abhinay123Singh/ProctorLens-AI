@@ -1,7 +1,9 @@
 """Allow only referenced local JPEGs inside their own session directory."""
 from io import BytesIO
+import os
 from pathlib import Path
 import re
+import time
 from PIL import Image, ImageOps
 
 
@@ -25,9 +27,14 @@ def resolve(root, session_id, reference):
         if path.resolve(strict=True) != path or not path.is_file():
             return None
         info = path.stat()
+        retention = os.getenv("PL_EVIDENCE_RETENTION_DAYS")
+        if retention is not None:
+            days = int(retention)
+            if days <= 0 or (time.time() - info.st_mtime) / 86400 >= days:
+                return None
         if info.st_nlink == 1 and 0 < info.st_size <= 12_000_000:
             return path
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         pass
     return None
 

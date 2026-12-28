@@ -1,11 +1,16 @@
 """Opt-in synthetic browser-camera workspace. No institutional account access."""
 import json
+import logging
 import os
 import time
 
 import streamlit as st
 
 from .theme import ROOT, brand
+
+
+logger = logging.getLogger(__name__)
+CLOUDFLARE_TLS_RELAY = "turns:turn.cloudflare.com:443?transport=tcp"
 
 
 def enabled():
@@ -22,37 +27,70 @@ def setting(name):
         return None
 
 
-def rtc_configuration(*, cloud=False):
-    # An explicit ICE list takes precedence. Only short-lived relay credentials
-    # belong in that list, as it is sent to the browser by WebRTC.
-    raw = setting("PL_WEBRTC_ICE_SERVERS")
-    if raw is None:
-        key = setting("CLOUDFLARE_TURN_KEY_ID")
-        token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
-        if key or token:
-            if not isinstance(key, str) or not isinstance(token, str) or not key.strip() or not token.strip():
-                raise ValueError("Configure both Cloudflare TURN secrets.")
-            # Streamlit exports root-level secrets to the process environment.
-            # The supported provider integration retrieves temporary ICE credentials.
-            return None
-        return {"iceServers": [{"urls": "stun:stun.l.google.com:19302"}] if cloud else []}
-    try:
-        servers = json.loads(raw)
-        if not isinstance(servers, list):
+def ice_urls(server):
+    urls = server["urls"]
+    return [urls] if isinstance(urls, str) else urls
+
+
+def has_turn(servers):
+    return any(url.startswith(("turn:", "turns:")) for server in servers for url in ice_urls(server))
+
+
+def validate_ice_servers(servers):
+    if not isinstance(servers, list):
+        raise ValueError
+    for server in servers:
+        if not isinstance(server, dict) or "urls" not in server or set(server) - {"urls", "username", "credential"}:
             raise ValueError
-        for server in servers:
-            if not isinstance(server, dict) or set(server) - {"urls", "username", "credential"}:
+        urls = ice_urls(server)
+        if not isinstance(urls, list) or not urls or any(
+                not isinstance(url, str) or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
+                or not url.split(":", 1)[1] or any(char.isspace() for char in url) or "@" in url for url in urls):
+            raise ValueError
+        for field in ("username", "credential"):
+            if field in server and not isinstance(server[field], str):
                 raise ValueError
-            urls = server.get("urls")
-            urls = [urls] if isinstance(urls, str) else urls
-            if not isinstance(urls, list) or not urls or any(
-                    not isinstance(url, str) or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
-                    or not url.split(":", 1)[1].strip() or "@" in url for url in urls):
+            if has_turn([server]) and not server.get(field, "").strip():
                 raise ValueError
-            if any(not isinstance(server[field], str) for field in ("username", "credential") if field in server):
-                raise ValueError
-    except (TypeError, ValueError):
-        raise ValueError("PL_WEBRTC_ICE_SERVERS must be a valid JSON list of STUN/TURN server objects.") from None
+
+
+def rtc_configuration(*, cloud=False):
+    # This configuration is sent to the browser. Use only short-lived TURN credentials.
+    raw = setting("PL_WEBRTC_ICE_SERVERS")
+    if raw is not None and (not isinstance(raw, str) or raw.strip()):
+        try:
+            servers = json.loads(raw)
+            validate_ice_servers(servers)
+        except (TypeError, ValueError):
+            raise ValueError("PL_WEBRTC_ICE_SERVERS must be a valid JSON list. "
+                             "TURN entries require a username and credential.") from None
+        return {"iceServers": servers}
+
+    key = setting("CLOUDFLARE_TURN_KEY_ID")
+    token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
+    if key is None and token is None:
+        return {"iceServers": [{"urls": "stun:stun.l.google.com:19302"}] if cloud else []}
+    if not all(isinstance(value, str) and value.strip() for value in (key, token)):
+        raise ValueError("Configure both Cloudflare TURN secrets.")
+
+    from streamlit_webrtc import get_cloudflare_ice_servers
+
+    try:
+        servers = get_cloudflare_ice_servers(key.strip(), token.strip())
+        validate_ice_servers(servers)
+        if not has_turn(servers):
+            raise ValueError
+    except Exception as error:
+        logger.warning("Cloudflare TURN credential setup failed (%s)", type(error).__name__)
+        raise ValueError("The camera relay is unavailable. Retry or contact the deployment operator.") from None
+
+    # aiortc uses the first supported TURN URL. Prefer TLS on 443 for the
+    # hosted peer and keep the full set of alternatives for the browser.
+    servers = sorted(servers, key=lambda server: CLOUDFLARE_TLS_RELAY not in ice_urls(server))
+    if CLOUDFLARE_TLS_RELAY in ice_urls(servers[0]):
+        urls = sorted(ice_urls(servers[0]), key=lambda url: url != CLOUDFLARE_TLS_RELAY)
+        servers[0] = dict(servers[0], urls=urls)
+    logger.info("Cloudflare TURN credentials ready for browser trial")
     return {"iceServers": servers}
 
 
@@ -116,6 +154,10 @@ def completion(status, transport):
         st.error(status["error"])
     if status["end_reason"]:
         st.write(f"Completion reason — {status['end_reason']}")
+    if status["end_reason"] == "Camera permission or connection timed out":
+        st.info("Allow camera access in your browser’s site settings and check that a camera is connected "
+                "and available. If permission was granted but the preview stayed blank, check your network "
+                "or ask the deployment operator to check the camera relay.")
     summary = status["summary"]
     if summary is not None:
         duration, observations, episodes, calibration = st.columns(4)
@@ -137,13 +179,11 @@ def render(*, cloud=False):
     brand()
     st.header("Browser webcam trial")
     st.write("Synthetic Candidate · Browser test workspace")
+    if st.context.is_embedded:
+        st.info("Open the webcam trial directly in a browser tab to grant camera access.")
+        return
     processor = st.session_state.get("browser_processor")
     if processor is None:
-        try:
-            config = rtc_configuration(cloud=cloud)
-        except ValueError as error:
-            st.error(str(error))
-            return
         st.info("Your browser sends live camera frames to this application server for analysis. "
                 "Audio is disabled. No photographs or video recordings are saved. "
                 "The synthetic report is kept in server memory for this browser session until you leave or reset it.")
@@ -154,21 +194,17 @@ def render(*, cloud=False):
                  "After the preview appears, select Calibrate and look steadily at the screen center with your "
                  "eyes open for ten seconds. The examination countdown pauses during sampling. "
                  "You can recalibrate after the cooldown.")
-        if cloud and config is not None and not any(
-                url.startswith(("turn:", "turns:"))
-                for item in config["iceServers"]
-                for url in ([item["urls"]] if isinstance(item["urls"], str) else item["urls"])):
-            st.caption("This deployment uses STUN without a TURN relay. Some remote networks may require TURN.")
         consent = st.checkbox("I consent to live webcam processing for this synthetic trial.")
         minutes = st.number_input("Examination duration (minutes)", min_value=1, max_value=10, value=3)
         if st.button("Start browser examination", type="primary", disabled=not consent):
             try:
+                config = rtc_configuration(cloud=cloud)
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
                         ROOT, consent=consent, minutes=int(minutes), cloud=cloud)
                     st.session_state.browser_transport = BrowserTransport()
                     st.session_state.browser_rtc_config = config
-            except (ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
+            except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
                 st.error(str(error))
                 return
             st.rerun()
@@ -212,6 +248,9 @@ def render(*, cloud=False):
                     processor.request_stop()
                 if not status["started"]:
                     st.info("Select Start camera in the video area and allow camera access when prompted.")
+                    if cloud and not has_turn(config["iceServers"]):
+                        st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
+                                   "operator if the preview does not connect.")
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -257,7 +296,8 @@ def render(*, cloud=False):
             translations={"start": "Start camera", "stop": "Stop camera"},
         )
     except Exception as error:
-        processor.request_stop(f"WebRTC connection error ({type(error).__name__})", interrupted=True)
+        logger.warning("Browser WebRTC connection failed (%s)", type(error).__name__)
+        processor.request_stop("WebRTC connection error", interrupted=True)
         st.error("The WebRTC connection failed. Attempting to stop the camera.")
         return
     transport.observe(context)

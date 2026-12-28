@@ -7,8 +7,22 @@ Use `cloud/app.py` for public deployments. The institutional dashboard is a sepa
 1. Publish the reviewed `feature/cloud-webcam` revision to the GitHub repository. Keep the stable branch and release separate.
 2. Sign in as the Community Cloud app owner. Confirm the repository is `Abhinay123Singh/ProctorLens-AI`, branch is `feature/cloud-webcam`, and entry point is `cloud/app.py`. Select Python **3.12** for a new deployment. If changing an existing Python version requires a new instance, follow the platform's migration instructions and retain the current deployment until the replacement is verified.
 3. Confirm that the build uses the requirements next to the entry point and the root `packages.txt`. The Debian list includes the EGL and GLES dependencies required by MediaPipe's CPU Tasks library. The app uses the platform's assigned listener and keeps CORS and XSRF protection enabled.
-4. If needed, add TURN settings through **App settings → Secrets**. Deploy or rebuild the app and open **Manage app → logs**. Confirm the revision displayed in the application matches the intended Git commit. A normal Git checkout determines its own revision. For an archive, set `PL_SOURCE_REVISION` to the exact published GitHub commit represented by that archive.
-5. Check the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health`. The health endpoint checks the HTTP server. Run the browser acceptance trial below to verify the application, models and transport.
+4. In the existing app’s **App settings → Secrets**, save these two top-level TOML strings with the ID and secret of a Cloudflare Realtime TURN key.
+
+   ```toml
+   CLOUDFLARE_TURN_KEY_ID = "<Realtime TURN key ID>"
+   CLOUDFLARE_TURN_KEY_API_TOKEN = "<secret from the same Realtime TURN key>"
+   ```
+
+   Remove `PL_WEBRTC_ICE_SERVERS` so it cannot override the provider. Leave `PL_SOURCE_REVISION` unset for a normal Git checkout. For an archive without Git metadata, use the exact published commit represented by the archive. The [Cloudflare credential guide](https://developers.cloudflare.com/realtime/turn/generate-credentials/) describes the different account and TURN key values.
+5. Confirm **Sharing** is set to **This app is public and searchable**. Community Cloud redeploys when the branch is pushed. Use **Manage app → menu → Reboot app** if the instance still shows the prior revision after redeployment or has stale secrets. In a new tab, verify the full SHA in **Corresponding source revision** matches the published commit and the source link targets that SHA. Check **Manage app** logs if build or startup fails. [Streamlit app management](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
+6. Open the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health` from a signed-out browser as well. If they redirect to Streamlit sign-in, recheck app access from the owner’s workspace. Run a browser trial to verify the media path.
+
+### Cloudflare TURN verification
+
+The app resolves and validates ICE servers when the user consents and starts a trial. The pinned provider helper requests a two-hour credential lifetime and caches the response for up to one hour. Both peers use that trial’s configuration. The server uses Cloudflare TURN over TLS on TCP 443 when the provider offers it, and the browser can also try the other returned URLs. Private app logs report whether credential setup succeeded. [Cloudflare TURN transports](https://developers.cloudflare.com/realtime/turn/)
+
+To check an authorized relay independently, use the operator’s server-side credential generation test and the relay-only browser test in the Cloudflare guide. Verify that issuance succeeds, a relay candidate is gathered, and a live app trial on a restrictive network selects a relay candidate pair and receives frames. Open `chrome://webrtc-internals` or `edge://webrtc-internals` before the trial and inspect the selected pair’s local and remote candidate types. Keep only the candidate types and outcome in the test record. [Cloudflare relay-only check](https://developers.cloudflare.com/realtime/turn/generate-credentials/#check-that-turn-works)
 
 See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies), [app deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), and [secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
 
@@ -83,4 +97,5 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 1. Open the HTTPS app directly on a supported browser and confirm its source revision. Confirm **Start browser examination** is disabled before consent.
 2. Consent, select a one-minute trial, grant browser camera access and confirm live preview. Calibrate, observe the paused countdown, and verify it resumes. Use controlled inputs to observe real face or phone observations. Treat observations as candidates for human review.
 3. Stop manually. Confirm the camera and connection close, the JSON report downloads, and a second trial can start. Repeat and let the timer expire.
-4. Repeat with permission declined, deliberate camera disconnect, and tab closure. Confirm a later trial starts after the prior one releases its slot. Record browser, networks, observed results, commit and deployment date. Keep the report synthetic and store no screenshots or frames from participants.
+4. Repeat on desktop Chrome, desktop Edge, Chrome Incognito or Edge InPrivate while signed out, and another network such as a mobile hotspot. Use a physical webcam. Include a restrictive network and verify the selected candidate types.
+5. Repeat with permission declined, deliberate camera disconnect, and tab closure. Confirm a later trial starts after the prior one releases its slot. Record browser, network, observed results, commit and deployment date. Keep the report synthetic and store no screenshots or frames from participants.

@@ -97,6 +97,18 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertFalse(processor.status()["started"])
         self.assertIn("supported resolution", processor.status()["error"])
 
+    def test_undecodable_frame_does_not_start_the_exam(self):
+        processor = self.processor()
+        frame = MagicMock(width=640, height=480, pts=None, time_base=None)
+        frame.to_ndarray.side_effect = ValueError("undecodable frame")
+
+        processor.recv(frame)
+
+        self.assertTrue(processor.status()["ended"])
+        self.assertFalse(processor.status()["started"])
+        self.assertIsNone(processor.status()["summary"])
+        self.face.close.assert_called_once()
+
     def test_full_frame_pipeline_and_analytics(self):
         processor = self.processor()
         result = asyncio.run(processor.recv_queued([self.frame(10), self.frame(100, pts=2)]))[0]

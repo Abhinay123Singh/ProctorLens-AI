@@ -18,7 +18,7 @@ from dashboard_ui.theme import style
 from release_source import REPOSITORY, release_requires_revision, source_revision
 
 
-for logger_name in ("cloud_models", "video_processor"):
+for logger_name in ("cloud_models", "dashboard_ui.browser_monitor", "video_processor"):
     get_logger(logger_name).setLevel(logging.INFO)
 
 st.set_page_config(page_title="ProctorLens AI · Synthetic browser trial",

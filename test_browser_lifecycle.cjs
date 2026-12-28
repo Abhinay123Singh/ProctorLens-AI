@@ -72,7 +72,7 @@ async function verifyShutdown(trackCount, peerCount) {
     console.log('PASS: local media tracks ended, peer connections closed, report available', await media());
 }
 
-async function startTrial() {
+async function openTrial() {
     await until('consent screen', () => evaluate("!!document.querySelector('input[type=checkbox]') && !!document.querySelector('[data-testid=stNumberInput] input') && !!" + button('Start browser examination')));
     assert.equal(await enabled('Start browser examination'), false);
     // Use a one-minute trial to exercise the genuine automatic deadline.
@@ -87,6 +87,10 @@ async function startTrial() {
     await click('Start browser examination');
     // A cold host downloads and loads the models before mounting the control.
     await clickCameraControl('Start camera', 180000);
+}
+
+async function startTrial() {
+    await openTrial();
     await until('active examination', () => enabled('Calibrate'), 65000);
     await until('annotated stream', () => evaluate(`Array.from(document.querySelectorAll('iframe')).some(f=>{
         try { const v=f.contentDocument.querySelector('video'); return v && v.videoWidth===1120 && v.currentTime>0; }
@@ -98,6 +102,23 @@ async function startTrial() {
     assert.ok(state.tracks.includes('live'), 'browser camera track must be live during monitoring');
     assert.ok(state.peers.includes('connected'), 'browser peer must be connected');
     return state;
+}
+
+async function checkCameraStartupFailure(name, message) {
+    await evaluate('window.__plMedia.startupError = ' + JSON.stringify({ name, message }));
+    await openTrial();
+    await until(name, () => evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
+        try { return frame.contentDocument.body.innerText.includes(${JSON.stringify(message)}); }
+        catch { return false; }
+    })`));
+    assert.equal(await enabled('Calibrate'), false);
+    await click('Stop Examination');
+    await until('failed trial can reset', () => enabled('New browser trial'));
+    assert.ok(!(await media()).tracks.includes('live'));
+    assert.ok((await media()).peers.every(state => state === 'closed'));
+    assert.equal(await enabled('Download JSON report'), false);
+    await click('New browser trial');
+    console.log(`PASS: ${name} leaves no report or live camera track and permits a retry`);
 }
 
 async function run() {
@@ -134,6 +155,7 @@ async function run() {
             if(devices && devices.getUserMedia){
                 const get=devices.getUserMedia.bind(devices);
                 devices.getUserMedia=async (...args)=>{
+                    if(log.startupError) throw new DOMException(log.startupError.message, log.startupError.name);
                     const stream=await get(...args);
                     log.tracks.push(...stream.getTracks());
                     return stream;
@@ -148,6 +170,11 @@ async function run() {
     })()` });
     await cdp('Page.navigate', { url: 'http://127.0.0.1:8502' });
     await until('media instrumentation', () => evaluate("Boolean(window.__plMedia)"), 15000);
+    if (process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
+        await checkCameraStartupFailure('NotAllowedError', 'Test permission denied');
+        await checkCameraStartupFailure('NotFoundError', 'Test camera missing');
+        return;
+    }
     const first = await startTrial();
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
