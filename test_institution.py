@@ -106,3 +106,28 @@ def test_idempotent_read_retries_only_transient_failures():
     with pytest.raises(institution_db.StorageUnavailable):
         institution_db.read_with_retry(permanent)
     permanent.assert_called_once()
+
+
+def test_active_exam_keeps_transport_mounted_without_a_workspace_read():
+    file = Path(__file__).with_name("institution") / "app.py"
+    env = dict(PL_INSTITUTION_ENABLED="1", PL_INSTITUTION_DB_HOST="example.test",
+               PL_INSTITUTION_DB_NAME="test", PL_INSTITUTION_DB_USER="test",
+               PL_INSTITUTION_DB_PASSWORD="synthetic-password")
+    app = AppTest.from_file(str(file), default_timeout=30)
+    app.session_state["token"] = "synthetic-ticket"
+    app.session_state["institution_browser"] = ("processor", "transport", {"iceServers": []})
+    with patch.dict("os.environ", env), patch.object(portal, "workspace") as workspace, \
+            patch("dashboard_ui.browser_monitor.render_active") as mounted:
+        app.run()
+    assert not app.exception
+    workspace.assert_not_called()
+    assert mounted.call_args.args[:3] == ("processor", "transport", {"iceServers": []})
+    assert mounted.call_args.kwargs == {"institutional": True, "remote": True}
+
+
+def test_active_run_access_retries_a_transient_check():
+    run = institution_trials.BrowserRun.__new__(institution_trials.BrowserRun)
+    transient = institution_db.StorageUnavailable("DB unreachable", transient=True)
+    with patch.object(run, "_check", side_effect=[transient, None]) as check:
+        run.check()
+    assert check.call_count == 2

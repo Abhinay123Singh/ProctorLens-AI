@@ -18,7 +18,7 @@ license: agpl-3.0
 
 ## Contents
 
-[Overview](#overview) · [Architecture](#architecture) · [Setup and run](#setup-and-run) · [Reports and privacy](#reports-and-privacy) · [Verification and performance](#verification-and-performance) · [Screenshots](#screenshots) · [Deployment and roadmap](#deployment-and-roadmap) · [Author](#author)
+[Overview](#overview) · [Architecture](#architecture) · [Setup and run](#setup-and-run) · [Reports and privacy](#reports-and-privacy) · [Verification and performance](#verification-and-performance) · [Screenshots](#screenshots) · [Deployment](#deployment) · [Troubleshooting](#troubleshooting) · [Author](#author)
 
 ## Overview
 
@@ -27,7 +27,7 @@ ProctorLens AI analyzes consented webcam input and turns observations into a ses
 | Implemented capability | What it supports |
 | --- | --- |
 | Exam scheduling and role-scoped access | Administrators manage accounts and schedules. Examiners work with their assigned exams and sessions. Candidates see their own assignments. |
-| Adaptive camera monitoring | Face count, horizontal head and gaze estimates, hand context, and phone observations. Candidate calibration personalizes head and gaze baselines for the current run. |
+| Adaptive camera monitoring | Face count, horizontal head and gaze estimates, hand and finger landmarks, gesture changes, and YOLO phone observations. Candidate calibration personalizes head and gaze baselines for the current run. |
 | Session timing and evidence | The countdown pauses during calibration. Session reports distinguish planned, active, paused, and elapsed time. Evidence capture is optional. |
 | Human review and reporting | Timeline episodes, Pending and Reviewed views, timestamped decisions and remarks, and PDF, XLSX, CSV, and JSON downloads. |
 | Synthetic demo | Explore in-memory sample reports in the dashboard or run a separate consented browser-camera trial. |
@@ -41,7 +41,8 @@ ProctorLens AI analyzes consented webcam input and turns observations into a ses
 | OpenCV, MediaPipe, NumPy | Webcam capture, frame processing, landmark inference, and geometry |
 | Ultralytics YOLO11 | CPU inference for phone candidates, with bounded alternate views |
 | SQLite and Argon2id | Local accounts, scheduling, audit records, and password hashing |
-| MySQL and PyMySQL | Optional completed-session and observation mirror |
+| MySQL and PyMySQL | Verified TLS for the institutional database and an optional desktop mirror |
+| streamlit-webrtc, aiortc, PyAV | Browser camera transport and video frame decoding |
 | Pillow, ReportLab, openpyxl | Evidence previews, PDF reports, and Excel workbooks |
 | unittest and Streamlit AppTest | Logic, integration, and dashboard regression checks |
 
@@ -70,16 +71,19 @@ A candidate signs in and starts an assignment scheduled for today. Streamlit val
 
 ```mermaid
 flowchart LR
-    Consent["Synthetic trial and camera consent"] --> Video["Browser WebRTC video"]
-    Video --> Frame["Newest frame and size check"]
+    Consent["Camera consent and permission"] --> Video["Browser WebRTC video"]
+    Video --> Frame["Newest frame, size check and decode"]
+    Assignment["Authorized institutional assignment"] --> Frame
     Frame --> Face["MediaPipe face and hand landmarks"]
     Frame --> Phone["One YOLO CPU inference job"]
     Face --> Calibration["Calibration and temporal observations"]
     Phone --> Calibration
-    Calibration --> Review["Session-only JSON for human review"]
+    Calibration --> Trial["Synthetic report in session memory"]
+    Calibration --> Database["Institutional report in TLS MySQL"]
+    Database --> Review["Scoped examiner review and exports"]
 ```
 
-The cloud entry point uses synthetic identities. A process admits one browser trial at a time, and the synthetic report stays in its own Streamlit session. The institutional workspace is loopback-only and uses Argon2id, expiring login tickets and scoped report access. See the [security policy](SECURITY.md).
+The public demo uses synthetic identities. The restricted institutional entry point binds camera processing to a candidate ticket and a scheduled assignment, which it claims after a frame decodes. Both browser deployments process one examination per app process. The Windows workstation runs the desktop dashboard on loopback. Institutional and workstation accounts use Argon2id, expiring tickets and role-scoped data access. [Security policy](SECURITY.md)
 
 ### Institutional data relationships
 
@@ -108,7 +112,7 @@ dashboard.py, dashboard_ui/    Streamlit entry point and views
 services/                      Access, persistence, and report services
 test_combined_phone.py         Active OpenCV monitor entry point
 monitoring_pipeline.py        Shared session analysis and calibration
-video_processor.py             Synthetic browser WebRTC adapter
+video_processor.py             Synthetic and institutional browser WebRTC adapter
 personal_calibration.py        Head and gaze calibration
 phone_detection.py             Asynchronous phone inference
 review_engine.py               Episode aggregation and review priorities
@@ -162,8 +166,10 @@ Set variables in the launching process. [The environment template](.env.example)
 | --- | --- |
 | `PL_LOCAL` | Set to `1` for authenticated loopback mode or `0` for the demo. |
 | `PL_BROWSER` | Set to `1` with `PL_LOCAL=0` for the opt-in synthetic browser webcam trial. |
-| `PL_WEBRTC_ICE_SERVERS` | JSON list of ICE servers for remote WebRTC connections. Defaults to an empty list for local loopback. |
-| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Optional server-side TURN provider credentials. Leave the explicit ICE list unset to use this integration. |
+| `PL_WEBRTC_ICE_SERVERS` | Optional JSON list of STUN/TURN servers. Hosted entry points use STUN by default. Set `[]` for loopback testing. Use short-lived credentials in any explicit TURN entry because the browser receives this list. |
+| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Server-side TURN provider secrets. Leave the explicit ICE list unset. |
+| `PL_INSTITUTION_ENABLED`, `PL_INSTITUTION_DB_*` | Enable the separate workspace and set its verified-TLS MySQL connection. See the environment template for the database and CA settings. |
+| `PL_EVIDENCE_RETENTION_DAYS` | Optional workstation limit on serving stored JPEGs, measured from each file’s modification time. Set `0` to disable serving JPEGs. |
 | `PL_TIMEZONE` | Display timezone, default `Asia/Kolkata`. |
 | `PL_DB_HOST`, `PL_DB_PORT` | Optional MySQL endpoint, defaults `127.0.0.1` and `3306`. |
 | `PL_DB_NAME` | Existing MySQL schema, default `examguard_db`. |
@@ -176,7 +182,8 @@ SQLite initializes through the administrator setup. For MySQL, provision the exi
 - SQLite stores workspace state and review decisions. Local JSON and CSV store session measurements and timelines. MySQL can mirror completed sessions and observations in a transaction.
 - PDF summarizes the session and review audit. XLSX includes session, observations, reviews, and analytics sheets. CSV provides one row per timeline episode with distinct session and event timestamps. JSON exports the authorized session view.
 - Passwords are hashed with Argon2id. The local workspace requires an authenticated loopback request and service-level role checks. Keep the workstation and its backups private.
-- **No photos** still permits observations and prevents automatic capture. With consent, authorized reviewers can view eligible linked evidence and explicitly include adjusted previews in a PDF. Reports can contain personal information. Retention and deletion require a local operating policy.
+- **No photos** still permits desktop observations and prevents automatic image capture. With consent, authorized reviewers can view eligible linked evidence and explicitly include previews in a PDF. Use the evidence availability setting and the session-scoped cleanup command under the institution’s retention policy. [Evidence retention and privacy](docs/database.md#privacy-and-retention)
+- Browser monitoring processes video live with audio disabled. The demo holds its synthetic summary in memory. The institutional workspace stores summaries and review decisions in MySQL. Both browser modes omit saved photographs and recordings. Set retention for database records, backups and downloaded reports before onboarding candidates.
 - Movement, face absence, and model outputs can all have benign causes. Observations support human review and do not establish misconduct.
 
 ## Verification and performance
@@ -195,7 +202,7 @@ See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](d
 
 [Desktop synthetic overview](docs/phase8/overview.png) · [Mobile synthetic overview](docs/phase8/mobile.png) · [Full gallery and pending views](docs/screenshots.md)
 
-## Deployment and roadmap
+## Deployment
 
 | Mode | Current scope |
 | --- | --- |
@@ -205,11 +212,26 @@ See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](d
 | Community Cloud synthetic browser trial | Phase 14B adds `cloud/app.py`, Linux CPU dependencies, pinned upstream model provisioning and TURN configuration. See [cloud deployment readiness](docs/phase14b.md) for setup, verification and remaining deployment requirements. |
 | Hugging Face Docker fallback | Non-root Linux Python 3.12 image for the same synthetic entry point, with a health check on port 7860. See the [deployment runbook](docs/deployment.md). |
 | Restricted institutional browser workspace | Separate `institution/app.py` entry point with TLS MySQL, console administrator bootstrap, browser monitoring and role-scoped reports. Use Community Cloud with restricted sharing or `Dockerfile.institution` on a private host. [Deployment and migration](docs/deployment.md#restricted-institutional-deployment) |
-| Remote candidate monitoring | Requires authenticated browser session binding, durable storage, model provisioning, and hosted transport validation before use with institutional accounts. |
 
-The next engineering priorities are hosted validation of the synthetic browser trial, authenticated remote examination design, a consented, labeled evaluation of phone and orientation observations, a live MySQL integration check on a dedicated schema, and a retention policy for evidence.
+On 2026-12-28 the configured demo URL and its health endpoint redirected anonymous requests to Streamlit sign-in. The deployment owner can confirm sharing, the entry point, and the running source revision. See the [deployment runbook](docs/deployment.md) and the [Phase 16 release report](PHASE_16_REPORT.md).
 
-The configured [Streamlit Community Cloud URL](https://proctorlens-ai.streamlit.app/) still requires hosted acceptance checks. Use the [deployment runbook](docs/deployment.md) for Windows or Linux setup, platform secrets, model loader and WebRTC troubleshooting, and the [Phase 15 record](docs/phase15.md) for verification status and measurement scope.
+## Known limitations
+
+- Multiple-person review signals count visible faces. Visibility, occlusion, camera angle, and lighting affect face, gaze, gesture, and phone observations. The shared YOLO pipeline reports the phone class. Detection accuracy requires a labeled evaluation.
+- Browser monitoring admits one active or initializing examination per process. A process restart can leave an interrupted assignment for staff follow-up. Hosted latency and transport depend on the device, network and relay.
+- Physical-camera acceptance on the hosted revision remains pending. Workstation and generated-video results are recorded separately in the [Phase 16 report](PHASE_16_REPORT.md).
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| The public URL shows Streamlit sign-in | Ask the app owner to check sharing and confirm the public app uses `cloud/app.py`. Keep institutional sharing restricted. |
+| The camera cannot start | Open the app in a top-level HTTPS tab. Allow camera access in site and operating-system settings, check the camera selection, and close competing camera apps. |
+| Permission is granted and the preview waits | Try a second network. The operator can check relay credentials, TURN reachability and the app logs. |
+| Model initialization fails | Check the Python environment, native packages, model downloads and writable temporary storage. |
+| An institutional report is pending | Keep the examination page open and select **Retry saving report**. An administrator can check verified TLS and schema health. |
+
+[Deployment troubleshooting and hosted acceptance](docs/deployment.md#configuration-and-troubleshooting)
 
 ## Author
 

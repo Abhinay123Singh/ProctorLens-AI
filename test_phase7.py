@@ -193,6 +193,24 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(legacy.exists())
         self.assertFalse(paths[0].exists())
 
+    def test_expired_evidence_cannot_be_served_or_previewed(self):
+        import os
+        import time
+        from services import evidence_service
+
+        writer = self.writer()
+        writer.submit("exam-1", "Gaze Deviation", self.img, 1, self.when)
+        ref = writer.close()["exam-1"]["evidence"]
+        path = self.root / ref
+        record = {"session_id": writer.session, "timeline": [{"evidence": [ref]}]}
+        with patch.dict("os.environ", PL_EVIDENCE_RETENTION_DAYS="1"):
+            self.assertIsNotNone(evidence_service.image(self.root, record, ref))
+            old = time.time() - 2 * 86400
+            os.utime(path, (old, old))
+            self.assertIsNone(evidence_service.image(self.root, record, ref))
+            self.assertIsNone(evidence_service.image(self.root, record, ref, thumbnail=True))
+            self.assertTrue(path.is_file())
+
     def test_simulated_combined_session(self):
         """Run the real entrypoint against fake hardware and a fake MySQL adapter."""
         data, db = self.simulate_combined_session()

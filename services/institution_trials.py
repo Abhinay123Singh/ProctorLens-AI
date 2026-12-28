@@ -70,6 +70,9 @@ class BrowserRun:
         return snapshot
 
     def check(self):
+        read_with_retry(self._check)
+
+    def _check(self):
         with portal.authorized(self.store, self.token, portal.STUDENT) as (db, user):
             row = db.execute("""SELECT s.cancelled,r.archived,x.completed,x.deadline
                 FROM runs x JOIN assignments a ON a.id=x.assignment JOIN schedule s ON s.id=a.exam_id

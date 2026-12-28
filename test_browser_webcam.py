@@ -97,6 +97,20 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertFalse(processor.status()["started"])
         self.assertIn("supported resolution", processor.status()["error"])
 
+    def test_decode_failure_does_not_consume_institutional_assignment(self):
+        processor = self.processor()
+        processor.institutional = MagicMock()
+        frame = MagicMock(width=640, height=480, pts=None, time_base=None)
+        frame.to_ndarray.side_effect = ValueError("undecodable frame")
+
+        processor.recv(frame)
+
+        processor.institutional.start.assert_not_called()
+        self.assertTrue(processor.status()["ended"])
+        self.assertFalse(processor.status()["started"])
+        self.assertIsNone(processor.status()["summary"])
+        self.face.close.assert_called_once()
+
     def test_full_frame_pipeline_and_analytics(self):
         processor = self.processor()
         result = asyncio.run(processor.recv_queued([self.frame(10), self.frame(100, pts=2)]))[0]
@@ -160,6 +174,19 @@ class BrowserWebcamTests(unittest.TestCase):
         summary = processor.status()["summary"]
         self.assertEqual(summary["end_reason"], "Camera frame unavailable")
         self.assertEqual(summary["frame_gaps"], 1)
+
+    def test_access_interruption_is_reported_without_a_camera_gap(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        with processor.lock:
+            processor.institutional = MagicMock()
+            processor.institutional.check.side_effect = PermissionError("access revoked")
+            processor.next_access_check = 0
+        processor.wake.set()
+        self.assertTrue(processor.ended.wait(3))
+        summary = processor.status()["summary"]
+        self.assertEqual(summary["end_reason"], "Institutional examination access interrupted")
+        self.assertEqual(summary["frame_gaps"], 0)
 
     def test_time_limit_and_session_isolation(self):
         first = self.processor()

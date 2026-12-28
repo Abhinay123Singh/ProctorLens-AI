@@ -19,6 +19,11 @@ database_*backup*.py
 database_stable*.py
 backups/
 .proctorlens/
+browser_trial_*.json
+ProctorLens_*.csv
+ProctorLens_*.json
+ProctorLens_*.pdf
+ProctorLens_*.xlsx
 *.sqlite
 *.sqlite3
 *.sqlite3-*

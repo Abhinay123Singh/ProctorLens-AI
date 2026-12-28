@@ -1,13 +1,13 @@
 # Deploy and verify the synthetic browser trial
 
-Use `cloud/app.py` for public deployments. The institutional dashboard is a separate loopback application. Its installation and account setup are in the [project README](../README.md).
+Use `cloud/app.py` for the public synthetic trial. Use `institution/app.py` with restricted sharing and verified TLS MySQL for browser examinations. The Windows workstation dashboard runs on loopback. Installation and account setup are in the [project README](../README.md).
 
 ## Streamlit Community Cloud
 
 1. Publish the reviewed `feature/cloud-webcam` revision to the GitHub repository. Keep the stable branch and release separate.
 2. Sign in as the Community Cloud app owner. Confirm the repository is `Abhinay123Singh/ProctorLens-AI`, branch is `feature/cloud-webcam`, and entry point is `cloud/app.py`. Select Python **3.12** for a new deployment. If changing an existing Python version requires a new instance, follow the platform's migration instructions and retain the current deployment until the replacement is verified.
 3. Confirm that the build uses the requirements next to the entry point and the root `packages.txt`. The Debian list includes the EGL and GLES dependencies required by MediaPipe's CPU Tasks library. The app uses the platform's assigned listener and keeps CORS and XSRF protection enabled.
-4. If needed, add TURN settings through **App settings → Secrets**. Deploy or rebuild the app and open **Manage app → logs**. Confirm the revision displayed in the application matches the intended Git commit. A normal Git checkout determines its own revision. For an archive, set `PL_SOURCE_REVISION` to the exact published GitHub commit represented by that archive.
+4. Set the intended sharing policy in **App settings**. For an openly accessible synthetic demo, verify it opens from a signed-out browser. A redirect to Streamlit sign-in means the request has reached platform access control before camera setup. Add TURN settings through **Secrets**, rebuild, and use **Manage app → logs** to check startup. Confirm the revision displayed in the application matches the intended Git commit. For an archive, set `PL_SOURCE_REVISION` to the exact published GitHub commit represented by that archive.
 5. Check the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health`. The health endpoint checks the HTTP server. Run the browser acceptance trial below to verify the application, models and transport.
 
 See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies), [app deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), and [secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
@@ -46,6 +46,8 @@ The Cloud requirements reference Linux CPU wheels. For Windows, use the workstat
 
 The Windows smoke requires a CPU-only PyTorch installation. The smoke runs cold and warm trials in one process, validates all model artifacts, runs MediaPipe and YOLO on generated frames, and finalizes each in-memory report. It reports startup and YOLO sample times and Linux peak process RSS. Generated frames do not measure physical camera FPS or detection accuracy.
 
+For browser lifecycle checks, run the loopback synthetic app on port 8502 with `PL_WEBRTC_ICE_SERVERS=[]`, then run `node test_browser_lifecycle.cjs` with Node.js 22 or later and a Chromium browser. Set `PL_CHROME_PATH` if Chrome is installed at a different path or to use Edge. Set `PL_BROWSER_TEST_STARTUP_FAILURES=1` to exercise simulated permission denial and a missing device.
+
 ## Hugging Face Docker Space fallback
 
 The root README configures a Docker Space on port **7860**. The image installs pinned Linux CPU wheels, runs as UID 1000, and keeps model downloads in a private writable temporary directory. The Docker context permits only an explicit set of public source files. Use the CPU hardware tier unless a different contractual or resource requirement justifies a change.
@@ -80,11 +82,12 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 | --- | --- |
 | `PL_SOURCE_REVISION` | Use the 40-character published GitHub SHA corresponding to the source used in the image or archive. Review the exact source link before enabling camera access. |
 | `PL_WEBRTC_ICE_SERVERS` | Optional JSON array of ICE servers. Anything supplied in the ICE list is visible to browsers. Use short-lived credentials and approved STUN/TURN URLs. Omit this setting when using the supported Cloudflare provider path. |
-| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Supply both through platform secrets to request short-lived TURN credentials. Inspect relay or quota errors in private logs. |
+| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Supply both through platform secrets to request short-lived TURN credentials. The configured provider must issue usable TURN servers before camera startup. Leave the explicit ICE list unset. Use `[]` for loopback tests only. |
 | `PL_CLOUD_PHONE_INTERVAL_SECONDS` | Optional 0.3–2.0 second sampling interval. Start at the default of 0.3. A larger value lowers YOLO load and can miss short phone appearances. |
 | Native model loader error | Check the system packages and run `ldd -r` against the installed MediaPipe library. See the [native diagnostic command](phase14b.md#verification-and-local-smoke-commands). |
 | Model preparation error | Check the host's outbound HTTPS access and writable temporary space. Corrupt artifacts fail verification. A restart creates a new private cache. |
 | Browser preview never starts | Open the app directly over HTTPS, grant camera permission, and check that another tab is not using the device. If the reverse proxy rewrites the host and Streamlit rejects the WebSocket origin, set `STREAMLIT_BROWSER_SERVER_ADDRESS` to the public app hostname and preserve both CORS and XSRF protection. Test on a second network. STUN alone can fail across restrictive NAT or firewall rules. Use an authorized TURN relay where required. |
+| The camera relay is unavailable | Verify both provider secrets, token permission, outbound HTTPS, and relay service availability in the deployment account. Retry in the app after correcting the configuration. Check a second network, including a restrictive network where TURN is required. [Streamlit-WebRTC deployment guide](https://whitphx.github.io/streamlit-webrtc/deployment/) |
 | Health succeeds while the trial fails | Read the app's sanitized startup traceback, confirm source revision and test the media path. HTTP health does not verify a camera track. |
 
 ### Hosted browser acceptance
@@ -92,4 +95,4 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 1. Open the HTTPS app directly on a supported browser and confirm its source revision. Confirm **Start browser examination** is disabled before consent.
 2. Consent, select a one-minute trial, grant browser camera access and confirm live preview. Calibrate, observe the paused countdown, and verify it resumes. Use controlled inputs to observe real face or phone observations. Treat observations as candidates for human review.
 3. Stop manually. Confirm the camera and connection close, the JSON report downloads, and a second trial can start. Repeat and let the timer expire.
-4. Repeat with permission declined, deliberate camera disconnect, and tab closure. Confirm a later trial starts after the prior one releases its slot. Record browser, networks, observed results, commit and deployment date. Keep the report synthetic and store no screenshots or frames from participants.
+4. Repeat with permission declined, missing or disconnected camera, and tab closure. Confirm a later trial starts after the prior one releases its slot. Use a second device and network, including a connection requiring TURN. Record browser, networks, observed results, commit and deployment date. Keep the report synthetic and store no screenshots or frames from participants.

@@ -27,6 +27,7 @@ class MonitoringPipeline:
         from phone_detection import PhoneDetector
 
         self.root = root
+        self.browser = browser
         self.cv2, self.np, self.mp = cv2, np, mp
         self.calibration_control = calibration_control
         self.resources = ExitStack()
@@ -233,7 +234,7 @@ class MonitoringPipeline:
 
             changes = 0
             pattern = []
-            gesture_status = "No Hand Visible"
+            gesture_status = "Gesture tracking paused" if calibrating else "No Hand Visible"
 
         # Draw facial landmarks
         for landmarks in faces:
@@ -316,6 +317,8 @@ class MonitoringPipeline:
         calibration_text = calibration.message
         if wait > 0:
             calibration_text = calibration_text.split(".")[0] + f" | {self.calibration_control} in {wait:.0f}s"
+        phone_lines = [phone_detector.status] if self.browser else phone_detector.debug_lines(
+            analytics.frames / max(time.monotonic() - start_time, 0.001))
         lines = [
             ("PROCTORLENS AI | Evidence " + ("ON" if evidence_capture.enabled else "OFF"),
              orange if evidence_capture.enabled else green),
@@ -332,9 +335,8 @@ class MonitoringPipeline:
             (f"Finger Changes: {changes}", white),
             (f"Pattern: {pattern[-6:]}", white),
             (gesture_status, white),
-            ("--- PHONE V4 ---", yellow),
-            *((line, phone_color) for line in phone_detector.debug_lines(
-                analytics.frames / max(time.monotonic() - start_time, 0.001))),
+            ("--- PHONE DETECTION ---", yellow),
+            *((line, phone_color) for line in phone_lines),
             ("--- EXAM MONITOR ---", yellow),
             (monitor_status, monitor_color),
             (

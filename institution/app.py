@@ -68,11 +68,6 @@ def candidate(store, token, person, rows):
 
     st.header("My examinations")
     st.text(f'{person["candidate"]} · {person["candidate_id"]}')
-    if active := st.session_state.get("institution_browser"):
-        def reset():
-            del st.session_state.institution_browser
-        browser_monitor.render_active(*active, reset, institutional=True)
-        return
     accounts.history(rows)
     available = [row for row in rows if not row["cancelled"] and not row["session"]]
     if not available:
@@ -90,8 +85,8 @@ def candidate(store, token, person, rows):
     if st.button("Start browser examination", type="primary", disabled=not consent or
                  exam["day"] != datetime.now(timezone.utc).date().isoformat()):
         try:
-            config = browser_monitor.rtc_configuration(cloud=True)
             run = institution_trials.BrowserRun(store, token, exam["id"], consent=consent)
+            config = browser_monitor.rtc_configuration(cloud=True)
             with st.spinner("Preparing monitoring models…"):
                 processor = ExamVideoProcessor(ROOT, consent=consent, cloud=True, institutional=run)
         except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
@@ -152,9 +147,17 @@ def main():
     if not token:
         login(store)
         return
+    if active := st.session_state.get("institution_browser"):
+        # The run checks its bound assignment and ticket on admission and during
+        # monitoring. Keep the camera and save controls mounted during DB outages.
+        def reset():
+            del st.session_state.institution_browser
+
+        st.header("My examinations")
+        browser_monitor.render_active(*active, reset, institutional=True, remote=True)
+        return
     user, people, rows, users = institution_db.read_with_retry(portal.workspace, store, token)
-    if not st.session_state.get("institution_browser"):
-        accounts.profile(user, token, root=store)
+    accounts.profile(user, token, root=store)
     if "flash" in st.session_state:
         st.success(st.session_state.pop("flash"))
     if user["role"] == portal.STUDENT:

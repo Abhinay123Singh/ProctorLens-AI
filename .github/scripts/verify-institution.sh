@@ -4,9 +4,10 @@ set -euo pipefail
 tls="$(mktemp -d "$RUNNER_TEMP/institution-tls.XXXXXX")"
 chmod 755 "$tls"
 app_pid=''
+db_container=''
 cleanup() {
     if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; fi
-    docker rm -f proctorlens-db >/dev/null 2>&1 || true
+    if [[ -n "$db_container" ]]; then docker rm -f "$db_container" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 openssl req -newkey rsa:2048 -nodes -x509 -days 2 -subj '/CN=ProctorLens temporary CI CA' \
@@ -27,26 +28,34 @@ chmod 644 "$tls/server.key"  # Only this disposable key is mounted for the conta
 export MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
 export MYSQL_USER=pl_alpha MYSQL_DATABASE=pl_alpha MYSQL_PASSWORD="$(openssl rand -hex 24)"
 export PL_TEST_SECOND_SCHEMA=pl_beta PL_TEST_SECOND_USER=pl_beta PL_TEST_SECOND_PASSWORD="$(openssl rand -hex 24)"
-docker run -d --name proctorlens-db -p 127.0.0.1:33316:3306 \
+db_container=$(docker run -d -p 127.0.0.1::3306 \
     -e MYSQL_ROOT_PASSWORD -e MYSQL_USER -e MYSQL_DATABASE -e MYSQL_PASSWORD \
     -v "$tls/ca.pem:/tls/ca.pem:ro" -v "$tls/server.pem:/tls/server.pem:ro" \
     -v "$tls/server.key:/tls/server.key:ro" mysql:8.4 \
-    --require_secure_transport=ON --ssl-ca=/tls/ca.pem --ssl-cert=/tls/server.pem --ssl-key=/tls/server.key
+    --require_secure_transport=ON --ssl-ca=/tls/ca.pem --ssl-cert=/tls/server.pem --ssl-key=/tls/server.key)
+db_binding=$(docker port "$db_container" 3306/tcp)
+PL_INSTITUTION_DB_PORT=${db_binding##*:}
+ready=0
 for ((attempt=0; attempt<60; attempt++)); do
-    if docker exec -e MYSQL_PWD="$MYSQL_PASSWORD" proctorlens-db \
+    if docker exec -e MYSQL_PWD="$MYSQL_PASSWORD" "$db_container" \
         mysql -h127.0.0.1 --ssl-mode=REQUIRED -u "$MYSQL_USER" "$MYSQL_DATABASE" -e 'SELECT 1' >/dev/null 2>&1; then
+        ready=1
         break
     fi
     sleep 2
 done
-docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" proctorlens-db mysql -u root <<SQL
+if [[ "$ready" != 1 ]]; then
+    echo 'Disposable MySQL did not become ready over TLS.' >&2
+    exit 1
+fi
+docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$db_container" mysql -u root <<SQL
 CREATE DATABASE pl_beta CHARACTER SET utf8mb4;
 CREATE USER 'pl_beta'@'%' IDENTIFIED BY '$PL_TEST_SECOND_PASSWORD' REQUIRE SSL;
 GRANT ALL PRIVILEGES ON pl_beta.* TO 'pl_beta'@'%';
 SQL
 
 export PL_INSTITUTION_ENABLED=1 PL_INSTITUTION_VERIFY=disposable-schemas PL_INSTITUTION_DB_HOST=localhost
-export PL_INSTITUTION_DB_PORT=33316 PL_INSTITUTION_DB_CA_FILE="$tls/ca.pem"
+export PL_INSTITUTION_DB_PORT PL_INSTITUTION_DB_CA_FILE="$tls/ca.pem"
 export PL_INSTITUTION_DB_USER="$MYSQL_USER" PL_INSTITUTION_DB_NAME="$MYSQL_DATABASE" PL_INSTITUTION_DB_PASSWORD="$MYSQL_PASSWORD"
 export PL_TEST_BROWSER_FIXTURE="$tls/browser.json" PL_TEST_BROWSER_URL=http://127.0.0.1:8502
 export PL_WEBRTC_ICE_SERVERS='[]' PL_CHROME_PATH="$(command -v google-chrome)"

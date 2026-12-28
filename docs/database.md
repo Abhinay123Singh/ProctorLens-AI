@@ -71,4 +71,8 @@ The command reads back the synthetic session and observation, rolls back, and ve
 
 ## Privacy and retention
 
-Use account scope and explicit consent for data access. A **No photos** choice disables automatic evidence writes, and the portal checks stored consent before returning linked images. Evidence viewing restricts relative paths to the session directory and validates the image. Keep reports, evidence, the SQLite file, backups, and MySQL credentials out of published artifacts. The repository provides no scheduled retention policy, encrypted evidence store, or immutable audit log. Access to workstation files and exported copies is an operational responsibility.
+Use account scope and explicit consent for data access. A **No photos** choice disables automatic evidence writes, and the portal checks stored consent before returning linked images. Evidence viewing restricts paths to the session directory and validates the JPEG. Keep reports, evidence, the SQLite file, backups, and MySQL credentials out of published artifacts.
+
+Set `PL_EVIDENCE_RETENTION_DAYS` in the workstation process to restrict serving JPEGs by file modification time. A positive whole number sets the availability window and `0` disables JPEG access. Unset leaves access under the existing consent and authorization checks. When restoring files, preserve modification times if they govern evidence availability. The dashboard reports expired files as unavailable.
+
+From the repository root, an operator can preview eligible captured files for a particular session with `python evidence_capture.py <session-id> --days 30`. Add `--delete` and type `DELETE` to remove the matching files after reviewing the list. The command handles application-generated evidence names. Set report, legacy image, export and backup retention through the institution’s operating policy. See [institutional database operations](database-operations.md) for restricted hosting and backups.

@@ -184,11 +184,28 @@ class CloudConfigurationTests(unittest.TestCase):
             self.assertEqual(browser_monitor.rtc_configuration()["iceServers"][0]["username"], "trial")
 
     def test_provider_and_invalid_configuration(self):
-        with patch.object(browser_monitor, "setting", side_effect=lambda name: {
-                "CLOUDFLARE_TURN_KEY_ID": "fake-id", "CLOUDFLARE_TURN_KEY_API_TOKEN": "fake-token",
-        }.get(name)):
-            self.assertIsNone(browser_monitor.rtc_configuration(cloud=True))
-        for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]'):
+        settings = {"PL_WEBRTC_ICE_SERVERS": "", "CLOUDFLARE_TURN_KEY_ID": "fake-id",
+                    "CLOUDFLARE_TURN_KEY_API_TOKEN": "fake-token"}
+        first = [{"urls": "turn:relay.example.org:3478", "username": "first", "credential": "first-credential"}]
+        next_trial = [dict(first[0], username="second", credential="second-credential")]
+        with patch.object(browser_monitor, "setting", side_effect=settings.get), \
+                patch("streamlit_webrtc.get_cloudflare_ice_servers",
+                      side_effect=[first, next_trial, ValueError("private detail"),
+                                   [{"urls": "stun:relay.example.org"}]]) as provider:
+            self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": first})
+            self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": next_trial})
+            for _ in range(2):
+                with self.assertLogs(browser_monitor.__name__, level="WARNING") as logs, \
+                        self.assertRaisesRegex(ValueError, "camera relay is unavailable") as error:
+                    browser_monitor.rtc_configuration(cloud=True)
+                self.assertNotIn("private detail", str(error.exception) + str(logs.output))
+            self.assertEqual(provider.call_args.args, ("fake-id", "fake-token"))
+            with patch.dict(settings, PL_WEBRTC_ICE_SERVERS="[]"):
+                provider.reset_mock()
+                self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": []})
+                provider.assert_not_called()
+        for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]',
+                    '[{"urls":"turn:relay.example.org:3478"}]'):
             with patch.object(browser_monitor, "setting", return_value=raw):
                 with self.assertRaises(ValueError) as error:
                     browser_monitor.rtc_configuration(cloud=True)

@@ -11,6 +11,7 @@ import numpy as np
 
 import cloud_models
 from monitoring_pipeline import MonitoringPipeline
+from services.institution_db import StorageUnavailable
 
 
 # Bound model memory and CPU use across browser sessions on this process.
@@ -165,7 +166,7 @@ class ExamVideoProcessor:
                         self.institutional.check()
                     except Exception as error:
                         logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
-                        self._finish("Institutional examination access interrupted", interrupted=True, now=now)
+                        self._finish("Institutional examination access interrupted", now=now)
                 else:
                     self._publish(now)
 
@@ -281,6 +282,8 @@ class ExamVideoProcessor:
                         self.error = "Browser camera frame exceeds the supported resolution."
                         self._finish("Unsupported camera resolution", now=now)
                         return self._preview(frame, None)
+                    # A frame must decode before it can claim a single-use assignment.
+                    pixels = frame.to_ndarray(format="bgr24")
                     if not self.started:
                         if self.institutional:
                             self.pipeline.start(False, prepare=self.institutional.start)
@@ -298,8 +301,14 @@ class ExamVideoProcessor:
                         if calibrate:
                             self.pipeline.request_calibration(now)
                         self.last_frame = now
-                        image = self.pipeline.process(frame.to_ndarray(format="bgr24"))
+                        image = self.pipeline.process(pixels)
                         self._publish(time.monotonic())
+                except PermissionError:
+                    self.error = "This examination is no longer available. Check your assignment with your administrator."
+                    self._finish("Examination authorization ended", now=time.monotonic())
+                except StorageUnavailable:
+                    self.error = "The examination could not connect to institutional storage. Return to your assignments and retry."
+                    self._finish("Institutional storage unavailable", now=time.monotonic())
                 except Exception as error:
                     self.error = f"Browser frame processing failed ({type(error).__name__})."
                     self._finish("Monitoring error", now=time.monotonic())
