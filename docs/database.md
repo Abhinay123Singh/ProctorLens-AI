@@ -71,6 +71,9 @@ Set the endpoint, schema, user, and password in the process environment. For Pow
 
 ```powershell
 $mysqlCredential = Get-Credential -Message 'MySQL application credentials'
+$env:PL_DB_HOST = '127.0.0.1'
+$env:PL_DB_PORT = '3306'
+$env:PL_DB_NAME = 'examguard_db'
 $env:PL_DB_USER = $mysqlCredential.UserName
 $env:PL_DB_PASSWORD = $mysqlCredential.GetNetworkCredential().Password
 .\venv\Scripts\python.exe verify_mysql.py
@@ -87,6 +90,19 @@ $env:PL_DB_NAME = 'examguard_test'
 ```
 
 The rollback check verifies that neither synthetic row remains. The sync check commits one new synthetic session with two observations to the test schema and verifies the counts after a lost receipt and concurrent retries.
+
+After verification, open the workstation dashboard from the same PowerShell session with the application account for `examguard_db`. If the account used for `examguard_test` is different, repeat the private credential prompt with the workstation application credentials.
+
+```powershell
+$env:PL_DB_NAME = 'examguard_db'
+$mysqlCredential = Get-Credential -Message 'Workstation MySQL application credentials'
+$env:PL_DB_USER = $mysqlCredential.UserName
+$env:PL_DB_PASSWORD = $mysqlCredential.GetNetworkCredential().Password
+$env:PL_LOCAL = '1'
+.\venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1
+```
+
+Complete a synthetic scheduled examination using the calibration control and inspect **Session detail** for its synchronization status. Use the following read-only SQL in MySQL Workbench to verify the matching UUID and observation count.
 
 ```sql
 SELECT session_id, start_time, end_time FROM exam_sessions ORDER BY session_id DESC LIMIT 10;
