@@ -9,7 +9,7 @@ Use a dedicated MySQL 8.4 schema owned by the institution. Local SQLite and the 
 3. Set `PL_INSTITUTION_DB_*` in a private operator process as listed in `.env.example`. Use the migration identity to run `python -m institution.admin migrate`. Run `python -m institution.admin bootstrap` once for a new institution. The operator enters a password on a private terminal. For an existing SQLite institution, use the import below instead of bootstrap.
 4. Run `python -m institution.admin health` as the web identity before enabling sign-in. The check validates the TLS channel, schema version, and institution row. The HTTP health check covers the Streamlit process.
 
-For an existing version 1 institutional schema, pause writes, take a verified backup, then run `python -m institution.admin migrate` with the migration identity before starting the new app. Version 2 adds assignment cancellation and scheduling-request tables. Existing schedules, reports and historical cancellation flags stay in place. To roll back the application and database together, restore the pre-upgrade snapshot into a separate restricted schema and verify it before changing the deployment target.
+For an existing version 1 or 2 institutional schema, let active examinations finish, pause writes, and take a verified backup. Use the migration identity to run `python -m institution.admin migrate` before starting the new app. Version 2 adds assignment cancellation and scheduling-request tables. Version 3 adds end requests for active browser examinations. To roll back the application and database together, restore the pre-upgrade snapshot into a separate restricted schema and verify it before changing the deployment target.
 
 ## Move an existing SQLite workspace
 

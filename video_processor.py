@@ -177,10 +177,13 @@ class ExamVideoProcessor:
             if check_access:
                 # Database retry and connection timeouts must not block frame callbacks.
                 try:
-                    self.institutional.check()
+                    end_requested = self.institutional.check()
                 except Exception as error:
                     logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
                     self.request_stop("Institutional examination access interrupted")
+                else:
+                    if end_requested is True:
+                        self.request_stop("Ended by authorized examination staff")
 
     def _deadline_reason(self, now):
         lost = self.connection_lost_at

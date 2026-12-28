@@ -102,3 +102,11 @@ flowchart LR
 ```
 
 Presentation exports apply the configured timezone to aware values. The export CSV keeps the legacy session `started_at` field alongside separate session and event start fields. Read-only loading preserves naive legacy clock strings.
+
+## Real browser examination completion
+
+The candidate grants camera consent and starts the camera. The first decoded frame claims the assignment, and the annotated stream displays monitoring and calibration. Calibration pauses the exam countdown. The candidate can finish manually, or the timer can finish the run automatically.
+
+An assigned examiner or administrator can request an end from the **Examination** page after the candidate starts. The monitoring process picks up the request during its authorization check and uses the normal camera shutdown and report-save path. The request appears in the audit history and the assignment shows **Ending** until the report is saved. Camera admission always starts from the candidate’s own session.
+
+The restricted deployment requires schema v3. After the migration, use an authorized candidate and a physical camera to confirm the assigned exam details, advancing annotation, calibration pause, and camera shutdown. Verify that examiner and admin can reopen the same session report. Generated-camera CI covers candidate stop, timer expiry, and a staff end request with a disposable TLS MySQL database. [Institutional deployment](deployment.md#restricted-institutional-deployment) · [Database migration](database-operations.md#prepare-and-bootstrap)

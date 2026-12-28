@@ -115,7 +115,13 @@ class Transaction:
             raise StorageUnavailable("Institutional storage requires a schema migration.")
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+RUN_CONTROL_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS run_end_requests (
+        session VARCHAR(64) COLLATE utf8mb4_bin PRIMARY KEY,
+        FOREIGN KEY (session) REFERENCES runs(session)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+)
 ASSIGNMENT_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS assignment_cancellations (
         assignment BIGINT PRIMARY KEY, cancelled_at VARCHAR(40) NOT NULL,
@@ -195,7 +201,7 @@ SCHEMA = (
         id BIGINT PRIMARY KEY AUTO_INCREMENT, recorded_at VARCHAR(40) NOT NULL,
         actor VARCHAR(160) NOT NULL, action VARCHAR(48) NOT NULL, subject VARCHAR(160) NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
-) + ASSIGNMENT_SCHEMA
+) + ASSIGNMENT_SCHEMA + RUN_CONTROL_SCHEMA
 
 
 def migrate(store):
@@ -209,9 +215,10 @@ def migrate(store):
         if row and row["version"] == SCHEMA_VERSION:
             return
         if row:
-            if row["version"] != 1:
+            if row["version"] not in (1, 2):
                 raise StorageUnavailable("Institutional storage has an unsupported schema version.")
-            for statement in ASSIGNMENT_SCHEMA:
+            changes = ASSIGNMENT_SCHEMA + RUN_CONTROL_SCHEMA if row["version"] == 1 else RUN_CONTROL_SCHEMA
+            for statement in changes:
                 db.execute(statement)
             db.execute("UPDATE pl_schema SET version=? WHERE id=1", (SCHEMA_VERSION,))
             return

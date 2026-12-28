@@ -372,7 +372,8 @@ def schedule(root,token,exam,subject,day,minutes,examiner,instructions,cids, *, 
 
 def assigned(db,u):
     hosted = isinstance(db, Transaction)
-    extra = ",r.deadline" if hosted else ""
+    extra = (",r.deadline, EXISTS (SELECT 1 FROM run_end_requests er WHERE er.session=r.session) AS end_requested"
+             if hosted else "")
     cancelled = "s.cancelled=1 OR " if hosted else ""
     return [dict(r) for r in db.execute("""SELECT a.id,a.cid,s.exam,s.subject,s.day,s.minutes,
         s.instructions,s.examiner,r.session,r.started,r.completed,r.seconds,r.observations,r.calibration,

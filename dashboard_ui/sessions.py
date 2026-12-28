@@ -109,6 +109,8 @@ def detail(s, *, institutional=False):
     with context:
         for key in ("candidate_id","candidate","institution","exam","subject","raw_event_count","automatic_evidence_consent"):
             st.text(f"{key.replace('_',' ').title()}   ·   {display(s.get(key))}")
+        if s.get("examiner"):
+            st.text(f'Examiner · {s["examiner"]}')
 
 
 def show_audit(entries):

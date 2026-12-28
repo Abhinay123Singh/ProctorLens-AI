@@ -227,6 +227,12 @@ Save these two entries as top-level Streamlit Secrets on the live webcam app. Re
 
 Phase 18 passed 182 Python tests and 18 subtests on this branch, plus generated-camera first-frame recovery in Chrome and Edge with mocked Turnix issuance. On the public branch, a four-second loopback sample at 640×480 delivered 11.7 annotated FPS and used 218 kbps outbound and 401 kbps inbound video payload. At 480×360 with a 10 FPS target, the sample delivered 9.2 annotated FPS and used 177 kbps outbound and 390 kbps inbound. These samples measure local media performance. Detection accuracy under reduced capture settings and hosted physical-camera acceptance still require consented live tests.
 
+### Phase 19 institutional checkpoint
+
+The candidate can see the assigned exam, examiner, and instructions throughout camera setup and monitoring. The first decoded frame starts the examination, and calibration pauses the countdown. Candidate stop, timer expiry, and a request from the assigned examiner or an administrator all use the same camera shutdown and report-saving path. Reports retain the assignment, exam, candidate, examiner, and session identity for authorized review and export.
+
+Local verification passed 183 Python tests and 18 subtests. Chrome with generated camera video and disposable TLS MySQL verified all three completion paths, camera and peer cleanup, and examiner and admin report retrieval. The restricted institutional deployment requires schema v3 and physical-camera acceptance on the target host. [Phase 19 checkpoint](docs/phase19.md)
+
 ## Screenshots
 
 ![ProctorLens AI landing page with illustrated examination review](docs/phase8/home.png)

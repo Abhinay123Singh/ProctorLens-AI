@@ -18,6 +18,13 @@ from institution.admin import import_legacy
 from services import institution_db, institution_trials as exams, portal, registry
 
 
+BROWSER_CASES = {
+    "candidate": ("Browser automation", "Ended by user"),
+    "timer": ("Browser timer", "Time limit reached"),
+    "staff": ("Browser staff completion", "Ended by authorized examination staff"),
+}
+
+
 def denied(operation, expected=PermissionError):
     try:
         operation()
@@ -47,17 +54,39 @@ def main():
     if os.getenv("PL_INSTITUTION_VERIFY") != "disposable-schemas":
         raise SystemExit("Use dedicated empty synthetic test schemas and enable PL_INSTITUTION_VERIFY.")
     store = institution_db.InstitutionStore.from_settings(os.getenv)
-    if sys.argv[1:] == ["--browser-result"]:
+    if sys.argv[1:]:
+        mode = sys.argv[1]
+        case = os.getenv("PL_TEST_BROWSER_END", "candidate")
+        title, reason = BROWSER_CASES[case]
         credentials = json.loads(Path(os.environ["PL_TEST_BROWSER_FIXTURE"]).read_text(encoding="utf-8"))
-        token = portal.login(store, "examiner@example.test", credentials["password"])
-        results = [row for row in portal.reports(store, token)[0] if row["exam"] == "Browser automation"]
-        report, = results
-        assert report["candidate_id"] == "SYN-A" and report["browser_camera_consent"] is True
-        assert report["synthetic"] is False and not report["evidence_count"]
-        assert report["average_webcam_fps"] > 0 and report["raw_event_count"] > 0
-        assert report["calibration_attempts"] and report["end_reason"] == "Ended by user"
-        print(f"PASS: authenticated examiner read the persisted generated-camera report, "
-              f"{report['raw_event_count']} observations and {report['average_webcam_fps']:.2f} FPS")
+        examiner = "examiner@example.test"
+        token = portal.login(store, examiner, credentials["password"])
+        if mode == "--prepare-browser":
+            portal.schedule(store, token, title, "Generated media", datetime.now(timezone.utc).date(), 1, examiner,
+                            "Use generated camera media only", ["SYN-A"])
+        elif mode == "--request-browser-end" and case == "staff":
+            active, = [row for row in portal.workspace(store, token)[2] if row["exam"] == title and row["session"]]
+            exams.request_end(store, token, active["session"])
+        elif mode == "--browser-result":
+            from services.report_service import json_view, pdf, xlsx
+
+            report, = [row for row in portal.reports(store, token)[0] if row["exam"] == title]
+            assignment, = [row for row in portal.workspace(store, token)[2] if row["exam"] == title]
+            assert report["candidate_id"] == "SYN-A" and report["browser_camera_consent"] is True
+            assert report["examiner"] == examiner and report["exam_id"] == assignment["exam_id"]
+            assert report["session_id"] == assignment["session"] and report["assignment_id"] == assignment["id"]
+            assert report["synthetic"] is False and not report["evidence_count"]
+            assert report["average_webcam_fps"] > 0 and report["raw_event_count"] > 0
+            assert report["calibration_attempts"] and report["end_reason"] == reason
+            admin = portal.login(store, "admin@example.test", credentials["password"])
+            assert any(row["session_id"] == report["session_id"] for row in portal.reports(store, admin)[0])
+            exported = json_view(report)
+            assert (exported["session_id"], exported["assignment_id"], exported["examiner"]) == (
+                assignment["session"], assignment["id"], examiner)
+            assert pdf(report).startswith(b"%PDF") and xlsx(report).startswith(b"PK")
+            print(f"PASS: authorized examiner and admin retrieved the generated-camera report ({case})")
+        else:
+            raise SystemExit("Unknown browser verification command.")
         return
     beta = replace(store, name=os.environ["PL_TEST_SECOND_SCHEMA"], user=os.environ["PL_TEST_SECOND_USER"],
                    password=os.environ["PL_TEST_SECOND_PASSWORD"])
@@ -105,13 +134,21 @@ def main():
         winners = [grant for grant in pool.map(claim, grants) if grant]
     assert len(winners) == 1
     run = winners[0]
-    run.check()
+    assert run.check() is False
+    denied(lambda: exams.request_end(store, other_token, run.session))
+    denied(lambda: exams.request_end(store, user_token, run.session))
+    exams.request_end(store, staff_token, run.session)
+    exams.request_end(store, staff_token, run.session)
+    assert run.check() is True
+    assert sum(row["action"] == "browser_exam_end_requested" and row["subject"] == run.session
+               for row in exams.audit_history(store, admin_token)) == 1
     denied(lambda: run.finish(summary(uuid4().hex)))
     real_store = run.store
     run.store = replace(store, port=1)
     denied(lambda: run.finish(summary(run.session)), institution_db.StorageUnavailable)
     run.store = real_store
     run.finish(summary(run.session))
+    denied(lambda: exams.request_end(store, staff_token, run.session))
     run.finish(dict(summary(run.session), session_duration_s=99))
     denied(lambda: portal.review(store, other_token, run.session, "fixture-event", "Reviewed", "Unauthorized"))
     portal.review(store, staff_token, run.session, "fixture-event", "Reviewed", "Verified integration fixture")
@@ -168,6 +205,11 @@ def main():
     admitted.finish(summary(retry_session))
     assert sum(row["session_id"] == retry_session for row in portal.reports(store, staff_token)[0]) == 1
 
+    # Exercise the deployed v2 upgrade path as well as the clean install on alpha.
+    with beta.connection() as db:
+        for statement in institution_db.SCHEMA[:-len(institution_db.RUN_CONTROL_SCHEMA)]:
+            db.execute(statement)
+        db.execute("INSERT INTO pl_schema(id,version) VALUES(1,2)")
     institution_db.migrate(beta)
     with TemporaryDirectory() as folder:
         root = Path(folder)

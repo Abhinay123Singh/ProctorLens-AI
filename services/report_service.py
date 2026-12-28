@@ -82,7 +82,8 @@ def export_name(record):
 
 
 def json_view(record):
-    fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at", "completed_at",
+    fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "exam_id", "assignment_id",
+              "examiner", "day", "started_at", "completed_at",
               "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
               "pause_s", "frame_gaps", "frame_gap_s", "average_webcam_fps", "average_phone_latency_ms",
               "mysql_status",
@@ -152,6 +153,8 @@ def pdf(record, evidence_images=()):
                        ("Frame gap duration (s)","frame_gap_s")):
         value = local_clock(record.get(key)) if key in ("started_at", "completed_at") else record.get(key)
         details.append([p(label),p(display(value))])
+    if record.get("examiner"):
+        details.append([p("Examiner"), p(display(record["examiner"]))])
     timing = durations(record)
     for key, value in review_counts(record).items():
         details.append([p(key.replace("_"," ").capitalize()),p(display(value))])
@@ -222,6 +225,8 @@ def xlsx(record):
                 "completed_at"):
         value = local_clock(record.get(key)) if key in ("started_at", "completed_at") else record.get(key)
         append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
+    if record.get("examiner"):
+        append(sheet, ["Examiner", record["examiner"]])
     for key, value in review_counts(record).items():
         append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
     timing = durations(record)

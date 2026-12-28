@@ -272,6 +272,21 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertEqual(summary["end_reason"], "Institutional examination access interrupted")
         self.assertEqual(summary["frame_gaps"], 0)
 
+    def test_staff_end_request_persists_the_existing_report(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        run = MagicMock()
+        run.check.return_value = True
+        with processor.lock:
+            processor.institutional = run
+            processor.next_access_check = 0
+        processor.wake.set()
+        self.assertTrue(processor.ended.wait(3))
+        report = processor.status()["summary"]
+        self.assertEqual(report["end_reason"], "Ended by authorized examination staff")
+        self.assertEqual(report["mysql_status"], "institutional")
+        run.persist.assert_called_once_with(report)
+
     def test_periodic_database_check_does_not_lock_the_frame_callback(self):
         processor = self.processor()
         processor.recv(self.frame())

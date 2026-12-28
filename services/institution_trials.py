@@ -21,7 +21,7 @@ def utc_now():
 
 
 def eligible(db, user, assignment):
-    row = db.execute("""SELECT a.cid,s.exam,s.subject,s.minutes,s.day,s.cancelled,c.profile,
+    row = db.execute("""SELECT a.exam_id,a.cid,s.exam,s.subject,s.minutes,s.day,s.instructions,s.examiner,s.cancelled,c.profile,
             r.archived,x.session,e.enabled AS examiner_enabled,cancel.assignment AS cancelled_assignment
         FROM assignments a JOIN schedule s ON s.id=a.exam_id JOIN roster r ON r.cid=a.cid
         JOIN candidates c ON c.id=a.cid JOIN accounts e ON e.email=s.examiner
@@ -37,7 +37,8 @@ def eligible(db, user, assignment):
         raise PermissionError("A browser examination is already active for this candidate.")
     return dict(candidate_id=row["cid"], candidate=json.loads(row["profile"])["candidate"],
                 institution=user["institution"], exam=row["exam"], subject=row["subject"],
-                minutes=row["minutes"], assignment_id=assignment)
+                minutes=row["minutes"], assignment_id=assignment, exam_id=row["exam_id"],
+                examiner=row["examiner"], day=row["day"], instructions=row["instructions"])
 
 
 class BrowserRun:
@@ -52,17 +53,19 @@ class BrowserRun:
         self.secret = secrets.token_urlsafe(32)
         self.session = None
 
-        self.minutes = read_with_retry(self._preflight)
+        self.details = read_with_retry(self._preflight)
+        self.minutes = self.details["minutes"]
 
     def _preflight(self):
         with portal.authorized(self.store, self.token, portal.STUDENT) as (db, user):
-            return eligible(db, user, self.assignment)["minutes"]
+            return eligible(db, user, self.assignment)
 
     def start(self, session, _evidence_consent):
         if self.session is not None or not safe_id(session):
             raise PermissionError("This monitoring run cannot be started.")
         snapshot = read_with_retry(self._claim, session)
         self.session = session
+        self.details = snapshot
         return snapshot
 
     def _claim(self, session):
@@ -88,16 +91,18 @@ class BrowserRun:
         return snapshot
 
     def check(self):
-        read_with_retry(self._check)
+        return read_with_retry(self._check)
 
     def _check(self):
         with portal.authorized(self.store, self.token, portal.STUDENT) as (db, user):
-            row = db.execute("""SELECT s.cancelled,r.archived,x.completed,x.deadline
+            row = db.execute("""SELECT s.cancelled,r.archived,x.completed,x.deadline,er.session AS end_requested
                 FROM runs x JOIN assignments a ON a.id=x.assignment JOIN schedule s ON s.id=a.exam_id
                 JOIN roster r ON r.cid=a.cid JOIN accounts e ON e.email=s.examiner
+                LEFT JOIN run_end_requests er ON er.session=x.session
                 WHERE x.session=? AND a.cid=? AND e.enabled=1""", (self.session, user["cid"])).fetchone()
             if not row or row["cancelled"] or row["archived"] or row["completed"] or row["deadline"] <= time.time():
                 raise PermissionError("The examination is no longer available.")
+            return row["end_requested"] is not None
 
     def finish(self, summary):
         if self.session is None or summary.get("session_id") != self.session:
@@ -132,6 +137,19 @@ class BrowserRun:
             except StorageUnavailable:
                 if delay == 2:
                     raise
+
+
+def request_end(store, token, session):
+    with portal.authorized(store, token, portal.ADMIN, portal.STAFF) as (db, user):
+        row = db.execute("""SELECT x.completed,x.deadline,er.session AS end_requested
+            FROM runs x JOIN assignments a ON a.id=x.assignment JOIN schedule s ON s.id=a.exam_id
+            LEFT JOIN run_end_requests er ON er.session=x.session WHERE x.session=? AND (? OR s.examiner=?)""",
+            (session, user["role"] == portal.ADMIN, user["email"])).fetchone()
+        if row is None or row["completed"] or (row["deadline"] or 0) <= time.time():
+            raise PermissionError("Choose an active examination assigned to you.")
+        if row["end_requested"] is None:
+            db.execute("INSERT INTO run_end_requests(session) VALUES(?)", (session,))
+            portal.audit(db, user["email"], "browser_exam_end_requested", session)
 
 
 def assign_roster(store, token, cid, examiner):

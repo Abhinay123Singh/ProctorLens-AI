@@ -87,6 +87,8 @@ def candidate(store, token, person, rows):
     exam = st.selectbox("Assignment", available,
                         format_func=lambda row: f'{row["day"]}{"" if demo else " UTC"} · {row["exam"]} · '
                                                f'{row["subject"]} · {row["minutes"]} min')
+    if not demo:
+        st.text(f'Examiner · {exam["examiner"]}')
     st.text(exam["instructions"])
     if demo:
         consent = st.checkbox("I am ready to start this simulated examination.", key=f'demo_ready_{exam["id"]}')
@@ -194,8 +196,15 @@ def institutional_workspace():
             if active[1].cache:
                 active[1].cache.discard()
 
-        st.header("My examinations")
-        browser_monitor.render_active(*active, reset, institutional=True, remote=True)
+        processor, transport = active
+        details = processor.institutional.details
+        st.header(details["exam"])
+        st.text(f'{details["candidate"]} · {details["candidate_id"]}')
+        st.caption(f'{details["subject"]} · {details["day"]} UTC · {details["minutes"]} minutes')
+        st.text(f'Examiner · {details["examiner"]}')
+        with st.expander("Examination instructions"):
+            st.text(details["instructions"])
+        browser_monitor.render_active(processor, transport, reset, institutional=True, remote=True)
         return
     user, people, rows, users = institution_db.read_with_retry(portal.workspace, store, token)
     accounts.profile(user, token, root=store)

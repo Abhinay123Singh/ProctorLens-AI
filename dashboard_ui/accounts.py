@@ -158,7 +158,7 @@ def assignment_status(row, today):
         return "Cancelled"
     if row["session"]:
         if "deadline" not in row or (row["deadline"] or 0) > time.time():
-            return "In Progress"
+            return "Ending" if row.get("end_requested") else "In Progress"
         return "Interrupted"
     return "Expired" if row["day"] < today else "Scheduled"
 
@@ -269,6 +269,20 @@ def exams(token,u,people,rows,users, *, root=None):
                    "Examiner": row["examiner"], "Date": row["day"], "Minutes": row["minutes"],
                    "Status": assignment_status(row, today.isoformat()), "Session": row["session"] or "—"}
                   for row in rows], hide_index=True)
+    if cloud:
+        active = {row["session"]: row for row in rows if assignment_status(row, today.isoformat()) == "In Progress"}
+        if active:
+            from services.institution_trials import request_end
+
+            with st.form("end_browser_exam"):
+                run = st.selectbox("Active examination to end", list(active), index=None,
+                                   format_func=lambda sid: f'{active[sid]["exam"]} · {active[sid]["cid"]}')
+                confirmed = st.checkbox("End this examination and save observations collected so far.")
+                if st.form_submit_button("Request examination end"):
+                    if not run or not confirmed:
+                        raise ValueError("Select the active examination and confirm ending it.")
+                    request_end(root, token, run)
+                    success("End requested. The camera will close and the report will appear after it is saved.")
     eligible = {row["id"]: row for row in rows if not row["cancelled"] and not row["session"]}
     selected = st.selectbox("Assignment to manage", list(eligible), index=None,
                             format_func=lambda key: f'{eligible[key]["day"]} · {eligible[key]["exam"]} '

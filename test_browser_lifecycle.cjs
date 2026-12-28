@@ -1,7 +1,8 @@
 // Optional loopback integration check. Chrome uses generated media, never a physical camera.
 // Start the synthetic browser workspace on port 8502 before running this script.
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const { promisify } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -102,6 +103,12 @@ async function openTrial() {
     }
     await evaluate("document.querySelector('input[type=checkbox]').click()");
     await click('Start browser examination');
+    if (institutional) {
+        await until('assigned exam context and pre-frame countdown', () => evaluate(
+            "document.body.innerText.includes('Examiner · examiner@example.test') && " +
+            "document.body.innerText.includes('Remaining') && document.body.innerText.includes('Waiting')"));
+        assert.equal(await enabled('Calibrate'), false);
+    }
     // A cold host downloads and loads the models before mounting the control.
     await clickCameraControl('Start camera', 180000);
 }
@@ -331,7 +338,14 @@ async function run() {
     const continued = await media();
     assert.deepEqual(continued, first, 'calibration must preserve the browser camera track and peer');
     if (institutional) await sleep(12000);
-    await click('Stop Examination');
+    if (institutional && process.env.PL_TEST_BROWSER_END === 'timer') {
+        await until('automatic institutional time limit', () => evaluate("document.body.innerText.includes('Time limit reached')"), 80000);
+    } else if (institutional && process.env.PL_TEST_BROWSER_END === 'staff') {
+        await promisify(execFile)(process.env.PL_TEST_PYTHON || 'python', ['-B', '-m', 'institution.verify', '--request-browser-end']);
+        await until('authorized institutional end', () => evaluate("document.body.innerText.includes('Ended by authorized examination staff')"), 25000);
+    } else {
+        await click('Stop Examination');
+    }
     await verifyShutdown(first.tracks.length, first.peers.length);
     if (institutional) {
         await click('Return to my examinations');

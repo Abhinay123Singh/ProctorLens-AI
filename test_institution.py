@@ -232,14 +232,21 @@ def test_active_exam_keeps_transport_mounted_without_a_workspace_read():
                PL_INSTITUTION_DB_PASSWORD="synthetic-password")
     app = AppTest.from_file(str(file), default_timeout=30)
     app.session_state["token"] = "synthetic-ticket"
-    app.session_state["institution_browser"] = ("processor", "transport", {"iceServers": []})
+    details = {"exam": "History exam", "candidate": "Test Candidate", "candidate_id": "SYN-A",
+               "subject": "History", "day": "2026-12-28", "minutes": 15, "instructions": "Answer all questions.",
+               "examiner": "examiner@example.test"}
+    processor = SimpleNamespace(institutional=SimpleNamespace(details=details))
+    app.session_state["institution_browser"] = (processor, "transport")
     with patch.dict("os.environ", env), patch.object(portal, "workspace") as workspace, \
             patch("dashboard_ui.browser_monitor.render_active") as mounted:
         app.run()
     assert not app.exception
     workspace.assert_not_called()
-    assert mounted.call_args.args[:3] == ("processor", "transport", {"iceServers": []})
+    assert mounted.call_args.args[:2] == (processor, "transport")
     assert mounted.call_args.kwargs == {"institutional": True, "remote": True}
+    assert app.header[0].value == "History exam"
+    assert any(item.value == "Answer all questions." for item in app.text)
+    assert any(item.value == "Examiner · examiner@example.test" for item in app.text)
 
 
 def test_active_run_access_retries_a_transient_check():

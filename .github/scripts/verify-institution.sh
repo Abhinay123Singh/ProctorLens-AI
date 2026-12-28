@@ -91,3 +91,12 @@ if ! node test_browser_lifecycle.cjs; then
     exit 1
 fi
 python -B -m institution.verify --browser-result
+for completion in timer staff; do
+    export PL_TEST_BROWSER_END="$completion"
+    python -B -m institution.verify --prepare-browser
+    if ! node test_browser_lifecycle.cjs; then
+        tail -60 "$tls/app.log"
+        exit 1
+    fi
+    python -B -m institution.verify --browser-result
+done
