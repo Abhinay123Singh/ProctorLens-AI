@@ -437,9 +437,11 @@ def prepare(root,token,aid,sid=None,consent=False):
             if not safe_id(sid):
                 raise ValueError("Invalid session ID.")
             sid = str(sid)
-            if any((root/"reports"/f"{prefix}_{sid}.{ext}").exists() for prefix,ext in
-                   (("review_summary","json"),("review_timeline","csv"))) or (root/"evidence"/f"session_{sid}").exists():
-                raise ValueError("Session ID already used.")
+            if not isinstance(root, registry.DemoWorkspace):
+                report_files = (root / "reports" / f"review_summary_{sid}.json",
+                                root / "reports" / f"review_timeline_{sid}.csv")
+                if any(path.exists() for path in report_files) or (root / "evidence" / f"session_{sid}").exists():
+                    raise ValueError("Session ID already used.")
             db.execute("INSERT INTO exams VALUES(?,?)",(sid,json.dumps(snapshot)))
             db.execute("INSERT INTO runs(session,assignment,started,consent) VALUES(?,?,?,?)",
                        (sid,aid,datetime.now(timezone.utc).isoformat(),int(consent)))
@@ -465,7 +467,9 @@ def finish(root,summary, *, mirror=None):
             db.executemany("""INSERT INTO captures(session,reference)
                 SELECT session, ? FROM runs WHERE session=? AND consent=1""",
                 [(ref,sid) for ref in summary.get("evidence_references", [])])
-            if mirror is not None:
+            if isinstance(root, registry.DemoWorkspace):
+                db.execute("INSERT INTO demo_reports VALUES (?,?)", (sid, json.dumps(summary, allow_nan=False)))
+            elif mirror is not None:
                 from database import enqueue
                 enqueue(db, summary, *mirror)
 
@@ -486,6 +490,11 @@ def reports(root,token):
     from .evidence_service import resolve
     with authorized(root,token,ADMIN,STAFF) as (db,u):
         allowed = scope(db,u)
+        if isinstance(root, registry.DemoWorkspace):
+            records = [json.loads(row["summary"]) for row in db.execute("SELECT * FROM demo_reports")
+                       if allowed is None or row["session"] in allowed]
+            audit = [dict(row) for row in db.execute("SELECT * FROM reviews ORDER BY id")]
+            return decorate(records, audit), "Synthetic data only", []
         consent = dict(db.execute("SELECT session,consent FROM runs").fetchall())
         captures = {}
         for sid, ref in db.execute("SELECT session,reference FROM captures"):

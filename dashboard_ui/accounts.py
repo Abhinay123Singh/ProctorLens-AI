@@ -2,9 +2,11 @@
 from datetime import datetime, timezone
 import sqlite3
 import time
+from secrets import token_urlsafe
 from uuid import uuid4
 import streamlit as st
 from services import portal as api, monitor
+from services.registry import DemoWorkspace
 from services.institution_db import InstitutionStore
 from .theme import ROOT, brand, intro
 from . import navigation
@@ -23,13 +25,23 @@ def registration(token=None, *, root=None):
     version = st.session_state.get("registration",0)
     with st.form(f"registration_{version}"):
         name = st.text_input("Full name")
-        email = st.text_input("Candidate email")
+        demo = isinstance(root, DemoWorkspace)
+        email = st.text_input("Candidate email", placeholder="learner@example.test" if demo else None)
         cid = st.text_input("Candidate ID (leave blank to generate)") if token else ""
-        password = st.text_input("Candidate password",type="password",help="Use 12–256 characters.")
+        password = token_urlsafe(24) if demo else st.text_input("Candidate password",type="password",help="Use 12–256 characters.")
         if st.form_submit_button("Create candidate",type="primary"):
+            if demo:
+                email = fictional_email(email)
             cid = api.register(root,name,email,password,cid,token)
             st.session_state.registration = version+1
-            success(f"Candidate {cid} registered. Sign in with the registered email.")
+            success(f"Candidate {cid} registered." if demo else f"Candidate {cid} registered. Sign in with the registered email.")
+
+
+def fictional_email(value):
+    email = api.address(value)
+    if not email.endswith("@example.test"):
+        raise ValueError("Use a fictional address ending in @example.test.")
+    return email
 
 def sign_in(root):
     try:
@@ -98,8 +110,11 @@ def settings(token,u,users, *, root=None):
     with st.form("staff",clear_on_submit=True):
         email = st.text_input("Staff email")
         role = st.selectbox("Staff role",[api.STAFF,api.ADMIN])
-        password = st.text_input("Password (12–256 characters)",type="password")
+        demo = isinstance(root, DemoWorkspace)
+        password = token_urlsafe(24) if demo else st.text_input("Password (12–256 characters)",type="password")
         if st.form_submit_button("Create staff account"):
+            if demo:
+                email = fictional_email(email)
             api.manage(root,token,"create",email,role,password)
             success("Account created.")
     others = [a for a in users if a["email"]!=u["email"]]
@@ -117,7 +132,7 @@ def settings(token,u,users, *, root=None):
                     api.manage(root, token, "reset", target["email"], password=temporary)
                     success("Password reset. Deliver it privately to the account owner.")
 
-    if not isinstance(root, InstitutionStore):
+    if not isinstance(root, (InstitutionStore, DemoWorkspace)):
         from collections import Counter
         import os
         from database import configured, requested, queued_status, retry
@@ -194,6 +209,8 @@ def candidates(token,people,rows,users, *, root=None):
         email = st.text_input("Edit email",p["email"],key="email_"+cid) if users else None
         if st.button("Save candidate"):
             try:
+                if email is not None and isinstance(root, DemoWorkspace):
+                    email = fictional_email(email)
                 api.edit(root,token,cid,name,email=email)
             except (ValueError,PermissionError) as exc:
                 st.error(str(exc))
@@ -205,7 +222,7 @@ def candidates(token,people,rows,users, *, root=None):
         if st.button("Archive candidate",disabled=not confirm):
             api.edit(root,token,cid,p["candidate"],True)
             success("Candidate archived.")
-        if users and isinstance(root, InstitutionStore):
+        if users and isinstance(root, (InstitutionStore, DemoWorkspace)):
             from services.institution_trials import assign_roster
             examiners = [user["email"] for user in users if user["enabled"] and user["role"] == api.STAFF]
             examiner = st.selectbox("Roster examiner", examiners, key=f"roster_{cid}", index=None)

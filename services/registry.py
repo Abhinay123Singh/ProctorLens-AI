@@ -4,9 +4,19 @@ from datetime import datetime, timezone
 import json
 import re
 import sqlite3
+from threading import RLock
 
 FIELDS = ("candidate_id", "candidate", "email", "institution", "exam", "subject", "minutes")
 STATES = ("Pending review", "Reviewed", "Dismissed observation", "Needs clarification", "Technical issue")
+
+
+class DemoWorkspace:
+    """One browser session's fictional SQLite database, with no filesystem path."""
+
+    def __init__(self):
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.lock = RLock()
+        self.db.execute("CREATE TABLE demo_reports(session TEXT PRIMARY KEY, summary TEXT NOT NULL)")
 
 
 def validate(row):
@@ -24,9 +34,19 @@ def validate(row):
 
 @contextmanager
 def connection(root):
+    if isinstance(root, DemoWorkspace):
+        with root.lock, initialized(root.db) as db:
+            yield db
+        return
     folder = root / ".proctorlens"
     folder.mkdir(exist_ok=True)
-    with closing(sqlite3.connect(folder/"workspace.sqlite3", timeout=5)) as db, db:
+    with closing(sqlite3.connect(folder/"workspace.sqlite3", timeout=5)) as db, initialized(db):
+        yield db
+
+
+@contextmanager
+def initialized(db):
+    with db:
         db.execute("PRAGMA foreign_keys = ON")
         db.row_factory = sqlite3.Row
         db.executescript("""

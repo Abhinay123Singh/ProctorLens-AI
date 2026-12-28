@@ -18,8 +18,8 @@ def test_entry_is_locked_without_explicit_mode():
     with patch.dict("os.environ", PL_INSTITUTION_ENABLED="0"):
         app = AppTest.from_file(str(app_file), default_timeout=30).run()
     assert not app.exception
-    assert not app.text_input
-    assert any("sign-in is unavailable" in element.value for element in app.info)
+    assert not any(button.label == "Sign in" for button in app.button)
+    assert any("Institutional sign-in is unavailable" in element.value for element in app.info)
 
 
 @pytest.mark.parametrize("disabled_option", ["server.enableCORS", "server.enableXsrfProtection"])
@@ -30,21 +30,62 @@ def test_host_override_blocks_real_institution_but_allows_fictional_workflow(dis
     app_file = Path(__file__).with_name("institution") / "app.py"
     with patch.dict("os.environ", PL_INSTITUTION_ENABLED="1"), \
             patch("streamlit.get_option", side_effect=lambda key: False if key == disabled_option else original(key)), \
-            patch.object(institution_db.InstitutionStore, "from_settings", side_effect=AssertionError("Real database")):
+            patch.object(institution_db.InstitutionStore, "from_settings", side_effect=AssertionError("Real database")), \
+            patch("services.data_service.load", side_effect=AssertionError("Private files")), \
+            patch("services.data_service.mysql_sessions", side_effect=AssertionError("MySQL mirror")):
         app = AppTest.from_file(str(app_file), default_timeout=30)
         app.session_state["token"] = "stale-institutional-ticket"
         app.run()
-        assert not app.exception and not app.text_input
-        next(button for button in app.button if button.label == "Add sample candidate").click().run()
-        app.radio[0].set_value("Examiner").run()
-        next(button for button in app.button if button.label == "Assign to Riley Sample").click().run()
-        app.radio[0].set_value("Candidate").run()
-        next(button for button in app.button if button.label == "Start simulated examination").click().run()
-        next(button for button in app.button if button.label == "Finish simulated examination").click().run()
-        app.radio[0].set_value("Examiner").run()
-        next(button for button in app.button if button.label == "Mark simulated result as reviewed").click().run()
-        assert not app.exception
-        assert any("Riley Sample · Reviewed" in item.value for item in app.markdown)
+
+        def click(label):
+            next(button for button in app.button if button.label == label).click().run()
+            assert not app.exception and not app.error
+
+        def role(label):
+            next(widget for widget in app.radio if widget.label == "Demo role").set_value(label).run()
+            assert not app.exception and not app.error
+
+        assert not app.exception and not app.error
+        assert any("Registered candidates" in item.value for item in app.get("html"))
+        click("Candidates")
+        click("Add Candidate")
+        for label, value in {"Full name": "Taylor Sample", "Candidate email": "taylor@example.test"}.items():
+            next(widget for widget in app.text_input if widget.label == label).set_value(value)
+        click("Create candidate")
+        assert any("Taylor Sample" in str(table.value) for table in app.dataframe)
+        role("Examiner")
+        assert not any(button.label == "Settings" for button in app.button)
+        click("Examination")
+        for label, value in {"Exam name": "Algebra check", "Subject": "Mathematics", "Instructions": "Solve a sample problem."}.items():
+            next(widget for widget in app.text_input if widget.label == label).set_value(value)
+        next(widget for widget in app.multiselect if widget.label == "Candidates").set_value(["DEMO-01"])
+        click("Schedule examination")
+        role("Candidate")
+        assert any("Algebra check" in str(table.value) for table in app.dataframe)
+        assignment = next(widget for widget in app.selectbox if widget.label == "Assignment")
+        assert assignment.value["exam"] == "Algebra check"
+        assert not any(button.label == "Reports" for button in app.button)
+        next(widget for widget in app.checkbox if widget.label.startswith("I am ready")).set_value(True).run()
+        click("Start simulated examination")
+        click("Finish simulated examination")
+        role("Examiner")
+        click("Session history")
+        assert len(app.dataframe[0].value) == 2
+        click("Review center")
+        next(widget for widget in app.selectbox if widget.label == "Decision").set_value("Reviewed")
+        next(widget for widget in app.text_area if widget.label == "Reviewer remarks").set_value("Reviewed fictional observation.")
+        click("Record review")
+        click("Reports")
+        assert app.get("iframe")
+        role("Candidate")
+        next(widget for widget in app.selectbox if widget.label == "Demo account").set_value("casey@example.test").run()
+        assert not app.dataframe
+        assert any("No examinations" in item.value for item in app.info)
+
+        fresh = AppTest.from_file(str(app_file), default_timeout=30).run()
+        next(button for button in fresh.button if button.label == "Candidates").click().run()
+        assert not fresh.exception and not fresh.error
+        assert not any("Taylor Sample" in str(table.value) for table in fresh.dataframe)
 
 
 def test_configuration_never_falls_back_to_the_local_database():

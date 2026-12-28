@@ -123,7 +123,7 @@ def show_audit(entries):
     })
 
 
-def review(s,demo, *, root=None):
+def review(s,demo, *, root=None, token=None):
     root = ROOT if root is None else root
     intro("Human review","Review center","Inspect each observation in context. Only a person can determine the next step.")
     if not s["timeline"]:
@@ -166,7 +166,7 @@ def review(s,demo, *, root=None):
                     st.session_state.practice.append(dict(session=s["session_id"],episode=str(e["id"]),state=state,
                         reviewer=reviewer,remarks=remarks, recorded_at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
                 else:
-                    portal.review(root,st.session_state.token,s["session_id"],e["id"],state,remarks)
+                    portal.review(root,token if token is not None else st.session_state.token,s["session_id"],e["id"],state,remarks)
                 st.session_state.flash = "Review added to the audit trail."
                 st.rerun()
     show_audit(s["audit"])

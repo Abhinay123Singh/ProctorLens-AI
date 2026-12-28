@@ -1,10 +1,11 @@
 """Streamlit entry point for a single institution with persistent MySQL storage."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 from math import ceil
 from pathlib import Path
 import sys
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -18,7 +19,7 @@ import streamlit as st
 from dashboard_ui import accounts, browser_monitor, navigation, overview, sessions
 from dashboard_ui.theme import brand, style
 from release_source import REPOSITORY, release_requires_revision, source_revision
-from services import institution_db, institution_trials, portal
+from services import institution_db, institution_trials, portal, registry
 
 logger = logging.getLogger(__name__)
 setting = browser_monitor.setting
@@ -30,7 +31,7 @@ def framing():
     style()
     revision = source_revision(ROOT, setting("PL_SOURCE_REVISION"))
     with st.sidebar:
-        st.link_button("Public synthetic demo", "https://proctorlens-ai.streamlit.app/")
+        st.link_button("Open live AI webcam monitoring", "https://proctorlens-ai.streamlit.app/", type="primary")
         st.link_button("Source code · GNU AGPL-3.0", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY)
         st.caption(f"Source revision {revision}" if revision else "Source revision unavailable")
     if not revision and (setting("PL_REQUIRE_EXACT_SOURCE") == "1" or
@@ -60,19 +61,38 @@ def login(store):
 
 
 def candidate(store, token, person, rows):
-    from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
-
+    demo = isinstance(store, registry.DemoWorkspace)
     st.header("My examinations")
     st.text(f'{person["candidate"]} · {person["candidate_id"]}')
     accounts.history(rows)
-    today = datetime.now(timezone.utc).date().isoformat()
+    if demo:
+        active = next((row for row in rows if row["session"] and not row["completed"]), None)
+        if active:
+            from institution.demo import finish
+
+            st.subheader(active["exam"])
+            calibrated = st.checkbox("Simulate personal calibration", key=f'calibrated_{active["session"]}')
+            if st.button("Finish simulated examination", type="primary"):
+                finish(store, token, active, calibrated=calibrated)
+                accounts.success("Simulated report ready for examiner review.")
+            return
+    today = (date.today() if demo else datetime.now(timezone.utc).date()).isoformat()
     available = [row for row in rows if not row["cancelled"] and not row["session"] and row["day"] >= today]
     if not available:
         st.info("No examinations are available to start.")
         return
     exam = st.selectbox("Assignment", available,
-                        format_func=lambda row: f'{row["day"]} UTC · {row["exam"]} · {row["subject"]} · {row["minutes"]} min')
+                        format_func=lambda row: f'{row["day"]}{"" if demo else " UTC"} · {row["exam"]} · '
+                                               f'{row["subject"]} · {row["minutes"]} min')
     st.text(exam["instructions"])
+    if demo:
+        consent = st.checkbox("I am ready to start this simulated examination.", key=f'demo_ready_{exam["id"]}')
+        if st.button("Start simulated examination", type="primary", disabled=not consent or exam["day"] != today):
+            portal.prepare(store, token, exam["id"], uuid4().hex)
+            st.rerun()
+        return
+    from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
+
     st.info("Choose your camera in the video controls. When the preview appears, select Calibrate and look "
             "steadily at the center with your eyes open for ten seconds. The countdown pauses during calibration.")
     if exam["day"] != datetime.now(timezone.utc).date().isoformat():
@@ -95,7 +115,8 @@ def candidate(store, token, person, rows):
 
 def staff(store, token, user, people, rows, users):
     admin = user["role"] == portal.ADMIN
-    navigation.render(False, "Institutional database", institutional=True, admin=admin)
+    demo = isinstance(store, registry.DemoWorkspace)
+    navigation.render(False, "Institutional database", institutional=True, admin=admin, simulation=demo)
     page = st.session_state.get("page", "Overview")
     if page == "Candidates":
         accounts.candidates(token, people, rows, users, root=store)
@@ -103,6 +124,8 @@ def staff(store, token, user, people, rows, users):
         accounts.exams(token, user, people, rows, users, root=store)
     elif page == "Settings" and admin:
         accounts.settings(token, user, users, root=store)
+        if demo:
+            return
         st.subheader("System health")
         institution_db.check(store)
         st.success("Institutional database connected over verified TLS.")
@@ -110,10 +133,14 @@ def staff(store, token, user, people, rows, users):
         st.subheader("Recent institutional audit history")
         st.dataframe(institution_trials.audit_history(store, token), hide_index=True)
     else:
-        total = institution_trials.report_count(store, token)
-        pages = max(1, ceil(total / institution_trials.REPORTS_PER_PAGE))
-        page_number = st.number_input("Report page", 1, pages, 1, disabled=pages == 1)
-        records = institution_trials.reports(store, token, offset=(page_number - 1) * institution_trials.REPORTS_PER_PAGE)
+        if demo:
+            records, _, _ = portal.reports(store, token)
+            total, pages = len(records), 1
+        else:
+            total = institution_trials.report_count(store, token)
+            pages = max(1, ceil(total / institution_trials.REPORTS_PER_PAGE))
+            page_number = st.number_input("Report page", 1, pages, 1, disabled=pages == 1)
+            records = institution_trials.reports(store, token, offset=(page_number - 1) * institution_trials.REPORTS_PER_PAGE)
         if page == "Session history":
             sessions.history(records)
         elif page in ("Session detail", "Review center", "Reports"):
@@ -121,7 +148,7 @@ def staff(store, token, user, people, rows, users):
             if selected and page == "Session detail":
                 sessions.detail(selected, institutional=True)
             elif selected and page == "Review center":
-                sessions.review(selected, False, root=store)
+                sessions.review(selected, False, root=store, token=token)
             elif selected and page == "Reports":
                 sessions.downloads(selected, False, institutional=True)
         else:
@@ -139,7 +166,7 @@ def main():
             logger.warning("Institutional admission blocked by server settings (CORS=%s, XSRF=%s)", cors, xsrf)
         from institution.demo import render
 
-        render()
+        render(staff, candidate)
         return
     run_institution()
 
