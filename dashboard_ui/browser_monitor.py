@@ -569,25 +569,28 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
         transport.request_shutdown()
     retry_peer = transport.retry_ready
     try:
-        context = webrtc_streamer(
-            key="browser-camera-" + processor.key + ("-retry" if retry_peer else ""),
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=transport.config,
-            media_stream_constraints=transport.media_constraints,
-            # The native Start action initiates a single getUserMedia request.
-            # An automatic True on initial mount can start multiple peers before
-            # the frontend has moved out of its initial STOPPED state.
-            desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
-            queued_video_frames_callback=processor.recv_queued,
-            on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
-            on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
-            async_processing=True,
-            sendback_audio=False,
-            video_html_attrs={"autoPlay": True, "playsInline": True, "controls": False,
-                              "style": {"width": "100%", "height": "auto"}},
-            media_toggle_controls=False,
-            translations={"start": "Start camera", "stop": "Stop camera"},
-        )
+        with st.container(key="annotated-camera"):
+            st.html(ROOT / "dashboard_ui" / "preview_watchdog.html", unsafe_allow_javascript=True)
+            context = webrtc_streamer(
+                key="browser-camera-" + processor.key + ("-retry" if retry_peer else ""),
+                mode=WebRtcMode.SENDRECV,
+                rtc_configuration=transport.config,
+                media_stream_constraints=transport.media_constraints,
+                # The native Start action initiates a single getUserMedia request.
+                # An automatic True on initial mount can start multiple peers before
+                # the frontend has moved out of its initial STOPPED state.
+                desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
+                queued_video_frames_callback=processor.recv_queued,
+                on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
+                on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
+                async_processing=True,
+                sendback_audio=False,
+                video_html_attrs={"autoPlay": True, "muted": True, "playsInline": True, "controls": False,
+                                  "style": {"width": "100%", "height": "auto", "aspectRatio": "7 / 3",
+                                            "objectFit": "contain", "display": "block"}},
+                media_toggle_controls=False,
+                translations={"start": "Start camera", "stop": "Stop camera"},
+            )
     except Exception as error:
         logger.warning("Browser WebRTC connection failed (%s)", type(error).__name__)
         if transport.cache and not transport.retry_used and not status["stopping"] and (

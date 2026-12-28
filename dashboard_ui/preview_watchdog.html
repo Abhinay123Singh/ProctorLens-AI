@@ -1,0 +1,81 @@
+<div data-camera-preview-status hidden>
+  <span role="status">Annotated preview paused.</span>
+  <button type="button">Resume preview</button>
+</div>
+<script>
+(() => {
+  const container = document.querySelector('.st-key-annotated-camera');
+  if (!container || container.previewWatchdog) return;
+  container.previewWatchdog = true;
+
+  const stallMs = 3000;
+  const maxAttempts = 2;
+  let video, stream, frameRequest;
+  let lastFrame = performance.now(), lastTime = 0, attempts = 0;
+
+  function cancelFrameRequest() {
+    if (frameRequest !== undefined) video.cancelVideoFrameCallback(frameRequest);
+    frameRequest = undefined;
+  }
+
+  function resume(rebind) {
+    cancelFrameRequest();
+    lastFrame = performance.now();
+    if (rebind && video.srcObject === stream) video.srcObject = null;
+    if (video.srcObject !== stream) video.srcObject = stream;
+    video.play().catch(() => {});
+  }
+
+  container.addEventListener('click', event => {
+    if (event.target.matches('[data-camera-preview-status] button') && video && stream) resume(true);
+  });
+
+  const timer = setInterval(() => {
+    if (!container.isConnected) {
+      clearInterval(timer);
+      cancelFrameRequest();
+      return;
+    }
+    const frame = container.querySelector('iframe');
+    const nextVideo = frame?.contentDocument?.querySelector('video');
+    const notice = container.querySelector('[data-camera-preview-status]');
+    const now = performance.now();
+    if (video !== nextVideo) {
+      cancelFrameRequest();
+      video = nextVideo;
+      stream = undefined;
+      lastFrame = now;
+    }
+    if (video?.srcObject && video.srcObject !== stream) {
+      stream = video.srcObject;
+      lastFrame = now;
+      lastTime = video.currentTime;
+      attempts = 0;
+    }
+    const track = stream?.getVideoTracks()[0];
+    const bounds = frame?.getBoundingClientRect();
+    if (!video || track?.readyState !== 'live' || track.muted || document.hidden ||
+        bounds.bottom <= 0 || bounds.top >= window.innerHeight) {
+      lastFrame = now;
+      if (notice) notice.hidden = true;
+      return;
+    }
+
+    if (video.requestVideoFrameCallback) {
+      if (frameRequest === undefined) {
+        frameRequest = video.requestVideoFrameCallback(() => {
+          lastFrame = performance.now();
+          frameRequest = undefined;
+        });
+      }
+    } else if (video.videoWidth && video.currentTime !== lastTime) {
+      lastFrame = now;
+      lastTime = video.currentTime;
+    }
+
+    const stalled = now - lastFrame >= stallMs;
+    if (notice) notice.hidden = !stalled || attempts < maxAttempts;
+    if (stalled && attempts < maxAttempts) resume(++attempts === maxAttempts);
+  }, 500);
+})();
+</script>

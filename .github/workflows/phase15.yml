@@ -55,7 +55,7 @@ jobs:
           trap 'kill "$app_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 \
             http://127.0.0.1:8502/_stcore/health | grep -x ok
-          if ! PL_BROWSER_TEST_FRAME_GAP=1 node test_browser_lifecycle.cjs; then
+          if ! PL_BROWSER_TEST_FRAME_GAP=1 PL_BROWSER_TEST_PREVIEW_RECOVERY=1 node test_browser_lifecycle.cjs; then
             tail -60 "$RUNNER_TEMP/demo-browser.log"
             exit 1
           fi

@@ -98,6 +98,7 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 | Native model loader error | Check the system packages and run `ldd -r` against the installed MediaPipe library. See the [native diagnostic command](phase14b.md#verification-and-local-smoke-commands). |
 | Model preparation error | Check the host's outbound HTTPS access and writable temporary space. Corrupt artifacts fail verification. A restart creates a new private cache. |
 | Browser preview never starts | Open the app directly over HTTPS, grant camera permission, and check that another tab is not using the device. If the reverse proxy rewrites the host and Streamlit rejects the WebSocket origin, set `STREAMLIT_BROWSER_SERVER_ADDRESS` to the public app hostname and preserve both CORS and XSRF protection. Test on a second network. STUN alone can fail across restrictive NAT or firewall rules. Use an authorized TURN relay where required. |
+| Processing continues but the annotated preview stalls | When the preview is in view and the browser has a live video track, it tries to resume playback, then reattaches the existing stream once if needed. If **Resume preview** appears, select it to retry playback on the current WebRTC connection. The examination timer and observations continue. |
 | Health succeeds while the trial fails | Read the app's sanitized startup traceback, confirm source revision and test the media path. HTTP health does not verify a camera track. |
 
 ### Hosted browser acceptance

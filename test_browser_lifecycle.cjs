@@ -58,7 +58,11 @@ async function clickCameraControl(label, timeout = 45000) {
         catch { return null; }
     }).find(Boolean)`;
     await until(label, () => evaluate(`Boolean(${control})`), timeout);
-    await evaluate(`${control}.click()`);
+    await evaluate(`(() => {
+        const button = ${control};
+        button.ownerDocument.defaultView.frameElement.scrollIntoView({block: 'center'});
+        button.click();
+    })()`);
 }
 
 async function media() {
@@ -125,9 +129,54 @@ async function annotatedFrames() {
     return evaluate(`Array.from(document.querySelectorAll('iframe')).map(f => {
         try {
             const video = f.contentDocument.querySelector('video');
-            return video?.videoWidth === 1120 ? video.getVideoPlaybackQuality().totalVideoFrames : 0;
+            if (video?.videoWidth !== 1120 || video.paused) return 0;
+            const counters = window.__plMedia.presentedFrames ||= new WeakMap();
+            if (!counters.has(video)) counters.set(video, {frames: 0, request: undefined});
+            const counter = counters.get(video);
+            if (counter.request !== undefined) video.cancelVideoFrameCallback(counter.request);
+            counter.request = video.requestVideoFrameCallback(() => {
+                counter.frames++;
+                counter.request = undefined;
+            });
+            return counter.frames;
         } catch { return 0; }
     }).find(count => count > 0) || 0`);
+}
+
+async function checkPreviewRecovery() {
+    const video = "document.querySelector('iframe[title*=webrtc]').contentDocument.querySelector('video')";
+    await evaluate("document.querySelector('iframe[title*=webrtc]').scrollIntoView({block:'center'})");
+    await evaluate(`void (window.__plMedia.preview = ${video})`);
+    for (const [fault, trigger] of [
+        ['paused playback', 'video.pause()'],
+        ['detached media element', 'video.srcObject = null'],
+    ]) {
+        const before = await videoCounters();
+        await evaluate(`(() => { const video = ${video}; ${trigger}; })()`);
+        await until(`${fault} reproduces a blank or paused preview`, () => evaluate(
+            `${video}.paused || !${video}.srcObject`), 1500);
+        await until('annotated RTP keeps arriving while the preview is stalled', async () => {
+            const counters = await videoCounters();
+            return counters.received > before.received && counters.sent > before.sent;
+        }, 2500);
+        console.log(`Reproduced ${fault} with incoming and outgoing RTP on the same peer`);
+        await until(`${fault} recovers on the same video element`, () => evaluate(
+            `${video} === window.__plMedia.preview && !${video}.paused && ${video}.videoWidth === 1120`), 12000);
+        const recovered = await annotatedFrames();
+        await until('rendered frames advance', async () => (await annotatedFrames()) > recovered + 5, 6000);
+        assert.deepEqual(await media(), {tracks: ['live'], peers: ['connected']});
+        console.log(`PASS: ${fault} recovered on the existing peer while annotated RTP continued`);
+    }
+    await evaluate(`${video}.pause()`);
+    await until('automatic retry budget ends with a visible manual control', () => evaluate(
+        "document.querySelector('[data-camera-preview-status]:not([hidden]) button') !== null"), 6000);
+    assert.equal(await evaluate(`${video}.paused`), true);
+    await click('Resume preview');
+    await until('manual playback starts', () => evaluate(`!${video}.paused`), 6000);
+    const manual = await annotatedFrames();
+    await until('manual resume displays frames on the existing peer', async () => (await annotatedFrames()) > manual + 5, 6000);
+    assert.deepEqual(await media(), {tracks: ['live'], peers: ['connected']});
+    console.log('PASS: automatic retries stop at two and manual resume preserves the peer');
 }
 
 async function icePath() {
@@ -324,6 +373,7 @@ async function run() {
     await until('calibration pauses countdown', () => evaluate("document.body.innerText.includes('Remaining (paused)')"));
     const duringCalibration = await annotatedFrames();
     await until('annotated video advances during calibration', async () => (await annotatedFrames()) > duringCalibration + 5, 8000);
+    if (process.env.PL_BROWSER_TEST_PREVIEW_RECOVERY === '1') await checkPreviewRecovery();
     await until('calibration concludes and countdown resumes', () => evaluate("document.body.innerText.includes('Failed: too few valid samples') && !document.body.innerText.includes('Remaining (paused)')"), 20000);
     const afterCalibration = await annotatedFrames();
     await until('annotated video advances after calibration', async () => (await annotatedFrames()) > afterCalibration + 5, 8000);
@@ -354,6 +404,21 @@ run().catch(async error => {
         try { console.error(await evaluate('document.body.innerText.slice(0,1500)')); } catch {}
         try { console.error(await evaluate("Array.from(document.querySelectorAll('iframe')).map(f=>{try{return f.contentDocument.body.innerText.slice(0,500)}catch{return f.title}})")); } catch {}
         try { console.error(await media()); } catch {}
+        try {
+            console.error(await evaluate(`(async () => {
+                const frame = document.querySelector('iframe[title*=webrtc]');
+                const v = frame?.contentDocument?.querySelector('video');
+                const stats = await window.__plMedia.peers.at(-1)?.getStats();
+                const inbound = stats && [...stats.values()].find(r => r.type === 'inbound-rtp' && r.kind === 'video');
+                return {view: v && {paused: v.paused, muted: v.muted, ready: v.readyState,
+                                    width: v.videoWidth, height: v.videoHeight, time: v.currentTime,
+                                    videoFrames: v.getVideoPlaybackQuality().totalVideoFrames,
+                                    iframeHeight: frame.clientHeight, liveStream: !!v.srcObject},
+                        inbound: inbound && {bytes: inbound.bytesReceived, frames: inbound.framesReceived,
+                                             decoded: inbound.framesDecoded, width: inbound.frameWidth,
+                                             height: inbound.frameHeight, keys: inbound.keyFramesDecoded}};
+            })()`));
+        } catch {}
     }
     process.exitCode = 1;
 }).finally(async () => {
