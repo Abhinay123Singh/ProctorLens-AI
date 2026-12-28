@@ -17,6 +17,8 @@ from services.institution_db import StorageUnavailable
 # Bound model memory and CPU use across browser sessions on this process.
 _browser_capacity = BoundedSemaphore(1)
 logger = logging.getLogger(__name__)
+FRAME_GAP_SECONDS = 2
+FRAME_TIMEOUT_SECONDS = 10
 
 
 class TrialBusyError(RuntimeError):
@@ -97,6 +99,8 @@ class ExamVideoProcessor:
         self.error = None
         self.end_reason = None
         self.last_frame = None
+        self.first_frame = None
+        self.processed_frames = 0
         stage = "preparing model files" if cloud else "loading monitoring models"
         if not _browser_capacity.acquire(blocking=False):
             raise TrialBusyError("A browser examination is already active. Try again when it ends.")
@@ -147,6 +151,7 @@ class ExamVideoProcessor:
         while not self.ended.is_set():
             self.wake.wait(0.5)
             self.wake.clear()
+            check_access = False
             with self.lock:
                 if self.ended.is_set():
                     return
@@ -158,17 +163,20 @@ class ExamVideoProcessor:
                         self._finish("Camera permission or connection timed out", now=now)
                 elif self.pipeline.remaining(now) == 0:
                     self._finish("Time limit reached", now=now)
-                elif now - self.last_frame >= 10:
+                elif self.last_frame is not None and now - self.last_frame >= FRAME_TIMEOUT_SECONDS:
                     self._finish("Camera frame unavailable", interrupted=True, now=now)
                 elif self.institutional and now >= self.next_access_check:
                     self.next_access_check = now + 15
-                    try:
-                        self.institutional.check()
-                    except Exception as error:
-                        logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
-                        self._finish("Institutional examination access interrupted", now=now)
+                    check_access = True
                 else:
                     self._publish(now)
+            if check_access:
+                # Database retry and connection timeouts must not block frame callbacks.
+                try:
+                    self.institutional.check()
+                except Exception as error:
+                    logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
+                    self.request_stop("Institutional examination access interrupted")
 
     def request_stop(self, reason="Ended by user", *, interrupted=False):
         """Signal shutdown immediately without waiting for model inference."""
@@ -259,15 +267,22 @@ class ExamVideoProcessor:
                 "calibration_progress": min(1.0, max(0.0, (now - calibration.started) / calibration.duration))
                 if active and calibration.active else 0.0,
                 "can_calibrate": active and not calibration.active and now >= self.pipeline.analytics.next_allowed,
+                "last_frame": self.last_frame,
+                "processed_fps": ((self.processed_frames - 1) / (self.last_frame - self.first_frame))
+                if self.processed_frames >= 3 and self.last_frame - self.first_frame >= 1 else None,
             }
 
     def status(self):
         # The Streamlit thread reads a small snapshot rather than waiting for
         # MediaPipe or the final pending YOLO job to finish.
         with self.control_lock:
+            last_frame = self._published["last_frame"]
+            stalled = last_frame is not None and time.monotonic() - last_frame >= FRAME_GAP_SECONDS
             return dict(self._published, stopping=self.stopping.is_set(),
                         media_ended=self.media_ended.is_set(),
-                        calibration_pending=self.calibration_requested)
+                        calibration_pending=self.calibration_requested,
+                        frame_stalled=stalled,
+                        can_calibrate=self._published["can_calibrate"] and not stalled)
 
     def recv(self, frame):
         """Decode BGR, analyze one frame, and return the annotated preview."""
@@ -300,9 +315,14 @@ class ExamVideoProcessor:
                             self.calibration_requested = False
                         if calibrate:
                             self.pipeline.request_calibration(now)
-                        self.last_frame = now
+                        if self.last_frame is not None and now - self.last_frame >= FRAME_GAP_SECONDS:
+                            self.pipeline.interrupt_calibration(now)
                         image = self.pipeline.process(pixels)
-                        self._publish(time.monotonic())
+                        self.last_frame = time.monotonic()
+                        if self.first_frame is None:
+                            self.first_frame = self.last_frame
+                        self.processed_frames += 1
+                        self._publish(self.last_frame)
                 except PermissionError:
                     self.error = "This examination is no longer available. Check your assignment with your administrator."
                     self._finish("Examination authorization ended", now=time.monotonic())

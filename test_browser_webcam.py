@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 from types import SimpleNamespace
 import unittest
@@ -174,6 +175,26 @@ class BrowserWebcamTests(unittest.TestCase):
         summary = processor.status()["summary"]
         self.assertEqual(summary["end_reason"], "Camera frame unavailable")
         self.assertEqual(summary["frame_gaps"], 1)
+        self.assertGreaterEqual(summary["frame_gap_s"], 0)
+
+    def test_recovered_frame_gap_interrupts_calibration_without_restarting_the_exam(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        self.assertTrue(processor.calibrate())
+        session = processor.pipeline.analytics.session_id
+        with processor.lock:
+            processor.last_frame -= 3
+            processor.pipeline.analytics.last_frame -= 3
+            processor._publish(time.monotonic())
+        self.assertTrue(processor.status()["frame_stalled"])
+        self.assertFalse(processor.status()["can_calibrate"])
+        processor.recv(self.frame())
+        self.assertFalse(processor.status()["frame_stalled"])
+        self.assertFalse(processor.status()["calibration_active"])
+        self.assertEqual(processor.pipeline.analytics.session_id, session)
+        processor.stop()
+        self.assertEqual(processor.status()["summary"]["calibration_status"], "interrupted")
+        self.assertEqual(processor.status()["summary"]["frame_gaps"], 1)
 
     def test_access_interruption_is_reported_without_a_camera_gap(self):
         processor = self.processor()
@@ -187,6 +208,28 @@ class BrowserWebcamTests(unittest.TestCase):
         summary = processor.status()["summary"]
         self.assertEqual(summary["end_reason"], "Institutional examination access interrupted")
         self.assertEqual(summary["frame_gaps"], 0)
+
+    def test_periodic_database_check_does_not_lock_the_frame_callback(self):
+        processor = self.processor()
+        processor.recv(self.frame())
+        started, release = Event(), Event()
+
+        def check():
+            started.set()
+            release.wait(4)
+
+        with processor.lock:
+            processor.institutional = MagicMock()
+            processor.institutional.check.side_effect = check
+            processor.next_access_check = 0
+        processor.wake.set()
+        try:
+            self.assertTrue(started.wait(2))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(processor.recv, self.frame(50)).result(timeout=2).width, 1120)
+            self.assertEqual(processor.processed_frames, 2)
+        finally:
+            release.set()
 
     def test_time_limit_and_session_isolation(self):
         first = self.processor()

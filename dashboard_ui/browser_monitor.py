@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import time
 
 import streamlit as st
@@ -69,24 +70,67 @@ def extended_cloudflare_credentials(key, token):
     return response.json()["iceServers"]
 
 
+def metered_credentials(domain, key):
+    import requests
+
+    response = requests.get(f"https://{domain}/api/v1/turn/credentials", params={"apiKey": key},
+                            timeout=10, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError
+    servers = response.json()
+    validate_ice_servers(servers)
+    if not has_turn(servers):
+        raise ValueError
+    # aiortc uses the first supported TURN URL. Keep Metered's returned order.
+    return servers
+
+
 def rtc_configuration(*, cloud=False, long_running=False):
     # This configuration is sent to the browser. Use only short-lived TURN credentials.
     raw = setting("PL_WEBRTC_ICE_SERVERS")
     key = setting("CLOUDFLARE_TURN_KEY_ID")
     token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
-    if raw is not None and (not isinstance(raw, str) or raw.strip()):
+    metered_domain = setting("METERED_TURN_DOMAIN")
+    metered_key = setting("METERED_TURN_CREDENTIAL_API_KEY")
+    provider = setting("PL_TURN_PROVIDER")
+    if provider not in (None, "", "explicit", "metered", "cloudflare"):
+        raise ValueError("PL_TURN_PROVIDER must be explicit, metered or cloudflare.")
+    has_override = raw is not None and (not isinstance(raw, str) or bool(raw.strip()))
+    if has_override and provider in ("metered", "cloudflare"):
+        raise ValueError("Remove PL_WEBRTC_ICE_SERVERS to use the selected TURN provider.")
+    if has_override:
         try:
             servers = json.loads(raw)
             validate_ice_servers(servers)
         except (TypeError, ValueError):
             raise ValueError("PL_WEBRTC_ICE_SERVERS must be a valid JSON list. "
                              "TURN entries require a username and credential.") from None
-        if cloud and (key is not None or token is not None) and not has_turn(servers):
+        configured_relay = any(value is not None for value in (key, token, metered_domain, metered_key))
+        if (provider == "explicit" or cloud and configured_relay) and not has_turn(servers):
             raise ValueError("The explicit ICE configuration disables the configured TURN relay. "
-                             "Remove PL_WEBRTC_ICE_SERVERS to use Cloudflare TURN.")
+                             "Supply a TURN entry or select a provider without an ICE override.")
         return {"iceServers": servers}
 
-    if key is None and token is None:
+    if provider == "explicit":
+        raise ValueError("Set PL_WEBRTC_ICE_SERVERS for the explicit TURN provider.")
+    metered = metered_domain is not None or metered_key is not None
+    cloudflare = key is not None or token is not None
+    if not provider and metered and cloudflare:
+        raise ValueError("Select metered or cloudflare in PL_TURN_PROVIDER.")
+    if provider == "metered" or (not provider and metered):
+        if (not isinstance(metered_domain, str)
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.metered\.live", metered_domain)
+                or not isinstance(metered_key, str) or not metered_key.strip()):
+            raise ValueError("Configure the Metered app domain and TURN credential API key.")
+        try:
+            servers = metered_credentials(metered_domain, metered_key.strip())
+        except Exception as error:
+            logger.warning("Metered TURN configuration failed (%s)", type(error).__name__)
+            raise ValueError("The camera relay is unavailable. Retry or contact the deployment operator.") from None
+        logger.info("Metered TURN configuration ready for browser trial")
+        return {"iceServers": servers}
+
+    if provider != "cloudflare" and not cloudflare:
         return {"iceServers": [{"urls": "stun:stun.l.google.com:19302"}] if cloud else []}
     if not all(isinstance(value, str) and value.strip() for value in (key, token)):
         raise ValueError("Configure both Cloudflare TURN secrets.")
@@ -130,16 +174,15 @@ class BrowserTransport:
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
+        elif self.seen_active and self.idle_since is None:
+            self.idle_since = time.monotonic()
 
     def on_change(self, processor):
         if self.context is None:
             return
-        if self.context.state.playing or self.context.state.signalling:
-            self.observe(self.context)
-        elif self.seen_active:
-            self.idle_since = time.monotonic()
-            if self.seen_playing:
-                processor.request_stop("Browser camera disconnected", interrupted=True)
+        self.observe(self.context)
+        if self.idle_since is not None and self.seen_playing:
+            processor.request_stop("Browser camera disconnected", interrupted=True)
 
     def request_shutdown(self):
         if self.stop_sent_at is None:
@@ -311,13 +354,15 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
                 if stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
                 if not status["started"]:
-                    if transport.context and transport.context.state.signalling:
+                    if transport.context and (transport.context.state.signalling or transport.context.state.playing):
                         st.info("Connecting camera. The examination starts after the first valid frame.")
                     else:
                         st.info("Select Start camera in the video area and allow camera access when prompted.")
                     if remote and not has_turn(config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")
+                elif status["frame_stalled"]:
+                    st.warning("Camera frames stopped arriving. Waiting briefly for the connection to recover.")
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -329,6 +374,9 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
                     st.warning(status["calibration_message"])
                 else:
                     st.caption("Select Calibrate and look at the center with eyes open for ten seconds.")
+                if status["started"] and not status["frame_stalled"]:
+                    fps = status["processed_fps"]
+                    st.caption("Camera connected · Monitoring" + (f" · {fps:.1f} processed FPS" if fps is not None else ""))
         status = processor.status()
         if not initial_render and (transport.shutdown_confirmed(status) or
                                    status["stopping"] and transport.stop_sent_at is None):
@@ -359,6 +407,8 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
             on_change=lambda: transport.on_change(processor),
             async_processing=True,
             sendback_audio=False,
+            video_html_attrs={"autoPlay": True, "playsInline": True, "controls": False,
+                              "style": {"width": "100%", "height": "auto"}},
             media_toggle_controls=False,
             translations={"start": "Start camera", "stop": "Stop camera"},
         )

@@ -7,11 +7,33 @@ Use `cloud/app.py` for the public synthetic trial. Use `institution/app.py` with
 1. Publish the reviewed `feature/cloud-webcam` revision to the GitHub repository. Keep the stable branch and release separate.
 2. Sign in as the Community Cloud app owner. Confirm the repository is `Abhinay123Singh/ProctorLens-AI`, branch is `feature/cloud-webcam`, and entry point is `cloud/app.py`. Select Python **3.12** for a new deployment. If changing an existing Python version requires a new instance, follow the platform's migration instructions and retain the current deployment until the replacement is verified.
 3. Confirm that the build uses the requirements next to the entry point and the root `packages.txt`. The Debian list includes the EGL and GLES dependencies required by MediaPipe's CPU Tasks library. The app uses the platform's assigned listener and keeps CORS and XSRF protection enabled.
-4. Set sharing to **This app is public and searchable** for the synthetic demo. In **App settings → Secrets**, enter the Cloudflare Realtime TURN key ID as `CLOUDFLARE_TURN_KEY_ID` and that key’s secret as `CLOUDFLARE_TURN_KEY_API_TOKEN`. Remove `PL_WEBRTC_ICE_SERVERS` so it cannot override Cloudflare. Leave `PL_SOURCE_REVISION` unset on a Git checkout. For a source archive, set it to the exact commit represented by the archive.
+4. From **My apps**, select the app's **⋮ → Settings → Sharing** and choose **This app is public and searchable** for the synthetic demo. Open **Secrets** in the same settings panel and preserve the working Metered configuration. Leave `PL_SOURCE_REVISION` unset on a Git checkout. For a source archive, set it to the exact commit represented by the archive. The restricted institutional app has its own sharing and secrets settings.
 5. If the app still shows the prior revision after the push, use **Manage app → ⋮ → Reboot app**. Open a fresh signed-out browser and check **Corresponding source revision** against the full GitHub SHA. Check the build log if it remains stale. [Reboot your Streamlit app](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/reboot-your-app)
 6. Check the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health`. The health endpoint checks the HTTP server. Run the browser acceptance trial below to verify the application, models and transport.
 
 See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies), [app deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), and [secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
+
+### TURN settings for the existing public demo
+
+Keep the previously working `PL_WEBRTC_ICE_SERVERS` if the owner has configured a Metered relay there. The browser receives this list, so use a scoped relay username and password. Maintain the existing working URL order, including Metered UDP port 80 when it is the known working server path. The browser can consider all supplied endpoints, and aiortc uses the first TURN URL it supports.
+
+For an existing Metered credential using server-side lookup, set these entries in **Secrets** and leave the explicit ICE override unset. The server retrieves the credential's ICE list without disclosing the lookup key. Rotate expiring credentials ahead of time and allow provider propagation before a trial. Leave enough credential lifetime for the entire trial. [Metered quickstart](https://www.metered.ca/docs/turn-server-service/quickstart/) · [Metered rotation guide](https://www.metered.ca/docs/turnserver-guides/rotating-turn-credentials/)
+
+```toml
+PL_TURN_PROVIDER = "metered"
+METERED_TURN_DOMAIN = "<app-name>.metered.live"
+METERED_TURN_CREDENTIAL_API_KEY = "<existing scoped credential lookup key>"
+```
+
+The Cloudflare path remains available for an approved existing configuration. It requests short-lived credentials and prefers TLS on port 443 for the server peer. Select it only after confirming zero charges for the deployment and checking actual video on a test instance. Cloudflare's standalone TURN pricing includes a usage allowance and charges beyond it. [Cloudflare TURN pricing FAQ](https://developers.cloudflare.com/realtime/turn/faq/)
+
+```toml
+PL_TURN_PROVIDER = "cloudflare"
+CLOUDFLARE_TURN_KEY_ID = "<existing TURN key ID>"
+CLOUDFLARE_TURN_KEY_API_TOKEN = "<existing TURN provider token>"
+```
+
+For either provider, a failed lookup stops camera setup with a retryable error. Keep provider API tokens in host secrets. Use `PL_TURN_PROVIDER = "explicit"` to require a populated explicit TURN list, or omit the selector to preserve a valid existing override. The operator selects and verifies fallback deliberately. This avoids unexpected relay usage on an account with billable overages.
 
 ## Restricted institutional deployment
 
@@ -21,6 +43,10 @@ See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-co
 4. Use `/_stcore/health` to verify the process. Use Settings after administrator sign-in to verify the database and existing schema. Run the complete role and camera workflow from a second authorized browser, then restart and confirm that reports and reviews persist. Complete physical-device and dependency acceptance before public availability.
 
 If required by access or networking constraints, deploy `Dockerfile.institution` to a private Docker host or private Space. Keep host sharing restricted and provide HTTPS at the ingress. Pass the database credentials and CA from host secrets. A local build uses `docker build -f Dockerfile.institution -t proctorlens-institution .`. Run on port 7860 and provide the exact published `PL_SOURCE_REVISION`. The existing root Dockerfile continues to launch the synthetic demo. [Backup and rollback](database-operations.md#backups-and-recovery)
+
+### Zero-cost institutional options
+
+Community Cloud supports a private app, subject to account limits. It still needs a reachable durable MySQL service and a private operator path for schema setup. Aiven retired its free MySQL tier. TiDB Cloud Starter lists a no-card plan and MySQL protocol compatibility, but its transaction behavior, schema and deployment network controls need verification with the institution's test suite before use. New Hugging Face Docker Spaces require a paid plan under its published policy. No institutional cloud destination was verified against all project requirements. The available fallback is the authenticated workstation or the tested Docker entry point on an existing restricted host with verified TLS MySQL. [Streamlit sharing](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app) · [Aiven MySQL](https://aiven.io/free-mysql-database-retired) · [TiDB plans](https://docs.pingcap.com/tidbcloud/select-cluster-tier/) · [Spaces eligibility](https://huggingface.co/docs/hub/spaces-overview)
 
 ## Linux and Windows smoke checks
 
@@ -82,7 +108,8 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 | Setting or signal | What to do |
 | --- | --- |
 | `PL_SOURCE_REVISION` | Use the 40-character published GitHub SHA corresponding to the source used in the image or archive. Review the exact source link before enabling camera access. |
-| `PL_WEBRTC_ICE_SERVERS` | Optional JSON array of ICE servers. Anything supplied in the ICE list is visible to browsers. Use short-lived credentials and approved STUN/TURN URLs. Omit this setting when using the supported Cloudflare provider path. A hosted STUN-only or empty override is rejected when Cloudflare TURN settings are present. |
+| `PL_WEBRTC_ICE_SERVERS` | Optional JSON array of ICE servers. The ICE list is visible to browsers. Use short-lived scoped credentials and approved STUN/TURN URLs. A provider explicitly selected by name cannot be combined with an ICE override. A hosted STUN-only override is rejected when a TURN provider is configured. |
+| `PL_TURN_PROVIDER`, `METERED_TURN_DOMAIN`, `METERED_TURN_CREDENTIAL_API_KEY` | Select an existing Metered credential lookup when approved. The domain must be the app hostname under `metered.live`. The lookup key remains server-side. |
 | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Supply both through platform secrets to request short-lived TURN credentials. The configured provider must issue usable TURN servers before camera startup. Leave the explicit ICE list unset. Use `[]` for loopback tests only. |
 | `PL_CLOUD_PHONE_INTERVAL_SECONDS` | Optional 0.3–2.0 second sampling interval. Start at the default of 0.3. A larger value lowers YOLO load and can miss short phone appearances. |
 | Native model loader error | Check the system packages and run `ldd -r` against the installed MediaPipe library. See the [native diagnostic command](phase14b.md#verification-and-local-smoke-commands). |

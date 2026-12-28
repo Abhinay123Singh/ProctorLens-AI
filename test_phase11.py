@@ -159,6 +159,7 @@ class Phase11Tests(unittest.TestCase):
             self.assertEqual(report.read_bytes(), before)
         self.assertEqual(len(reader.fieldnames), len(set(reader.fieldnames)))
         self.assertEqual(row["started_at"], summary["started_at"])
+        self.assertEqual(row["completed_at"], "2026-01-02 00:00:03.000+05:30")
         self.assertEqual(row["session_started_at"], "2026-01-01 23:59:58.000+05:30")
         self.assertEqual(row["event_started_at"], "2026-01-02 00:00:00.000+05:30")
         self.assertEqual(row["confirmed_at"], "2026-01-02 00:00:01.000+05:30")

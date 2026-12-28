@@ -34,6 +34,14 @@ class PersonalCalibration:
         self.gaze.reset()
         self.message = "Look at screen center"
 
+    def interrupt(self):
+        self.started = None
+        self.samples.clear()
+        self.success = False
+        self.head.reset()
+        self.gaze.reset()
+        self.message = "Calibration interrupted while camera frames were unavailable."
+
     def update(self, faces, now):
         if not self.active:
             return

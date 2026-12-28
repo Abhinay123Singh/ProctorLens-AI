@@ -125,7 +125,21 @@ test_*.py                      Automated suites and manual experiments
 docs/                          Architecture, evidence, and project history
 ```
 
-[Architecture](docs/architecture.md) · [Role and data workflows](docs/workflows.md) · [Computer vision pipeline](docs/ai-pipeline.md) · [Database reference](docs/database.md) · [Development history](docs/development-phases.md) · [Interview guide](docs/interview-guide.md)
+[Architecture](docs/architecture.md) · [Role and data workflows](docs/workflows.md) · [Computer vision pipeline](docs/ai-pipeline.md) · [Database reference](docs/database.md) · [Development history](docs/development-phases.md) · [Interview guide](PROJECT_INTERVIEW_GUIDE.md)
+
+### Examination lifecycle
+
+```mermaid
+flowchart LR
+    Admin["Administrator creates accounts"] --> Assign["Examiner schedules eligible candidate"]
+    Assign --> Consent["Candidate reads instructions and consents"]
+    Consent --> Frame["Browser permission and first decoded frame"]
+    Frame --> Active["Claim assignment and start timer"]
+    Active --> Calibration["Optional calibration pauses timer"]
+    Calibration --> Active
+    Active --> Finish["Finish or record an interruption"]
+    Finish --> Review["Authorized report, review and export"]
+```
 
 ## Setup and run
 
@@ -170,6 +184,7 @@ Set variables in the launching process. [The environment template](.env.example)
 | `PL_BROWSER` | Set to `1` with `PL_LOCAL=0` for the opt-in synthetic browser webcam trial. |
 | `PL_WEBRTC_ICE_SERVERS` | Optional JSON list of STUN/TURN servers. Hosted entry points use STUN by default. Set `[]` for loopback testing. Use short-lived credentials in any explicit TURN entry because the browser receives this list. |
 | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Server-side TURN provider secrets. Leave the explicit ICE list unset. |
+| `PL_TURN_PROVIDER`, `METERED_TURN_DOMAIN`, `METERED_TURN_CREDENTIAL_API_KEY` | Optional server-side Metered configuration for an existing approved relay. See the deployment runbook for preserving an existing explicit ICE configuration. |
 | `PL_INSTITUTION_ENABLED`, `PL_INSTITUTION_DB_*` | Enable the separate workspace and set its verified-TLS MySQL connection. See the environment template for the database and CA settings. |
 | `PL_EVIDENCE_RETENTION_DAYS` | Optional workstation limit on serving stored JPEGs, measured from each file’s modification time. Set `0` to disable serving JPEGs. |
 | `PL_TIMEZONE` | Display timezone, default `Asia/Kolkata`. |
@@ -196,7 +211,7 @@ python -m pytest -q
 python -m pip check
 ```
 
-The latest Windows regression run passed **162 tests and 4 subtests**, with `pip check` reporting compatible installed dependencies. Verified-TLS MySQL 8.4.9 tests confirmed reliable synchronization and institutional role workflows in disposable schemas. An authenticated generated-camera Chrome trial saved a report at **6.59 processed FPS**. The separate CPU smoke measured **8.479 s cold** and **0.429 s warm** for model startup, with YOLO sample times of **1034.37 ms** and **369.15 ms**. An earlier manual workstation run measured **13.96 webcam FPS** and **99.30 ms mean phone inference latency**. Results are run-specific. The strict dependency audit remains failed for Pillow CVE-2026-137940, and physical hosted acceptance remains pending. [Phase 16 verification](PHASE_16_REPORT.md) · [Benchmark methodology](docs/testing.md)
+Phase 17 passed **166 tests and 4 subtests** on the Windows development checkout. Verified-TLS MySQL 8.4.9 tests used disposable schemas. Local generated-camera tests covered preview continuity through calibration and recovered failures. In a short processor-only sweep, one admitted session processed **11.87–12.06 FPS** and used **485–523 MiB** of sampled process memory. Extra simultaneous requests received a busy response. The strict dependency audit still reports Pillow CVE-2026-137940. Hosted physical-camera acceptance remains pending. [Phase 17 verification and performance](PHASE_17_FINAL_REPORT.md)
 
 ## Screenshots
 
@@ -234,6 +249,10 @@ On 2026-12-28 the configured demo URL and its health endpoint redirected anonymo
 | An institutional report is pending | Keep the examination page open and select **Retry saving report**. An administrator can check verified TLS and schema health. |
 
 [Deployment troubleshooting and hosted acceptance](docs/deployment.md#configuration-and-troubleshooting)
+
+## Remaining work before broader rollout
+
+Hosted physical-camera acceptance, patched dependencies, and restricted institutional cloud storage are release gates. Further work would measure CPU and browser transport under realistic multi-user workloads and test observation quality against a consented labeled dataset. [Phase 17 acceptance](PHASE_17_FINAL_REPORT.md) · [Project interview guide](PROJECT_INTERVIEW_GUIDE.md)
 
 ## Author
 

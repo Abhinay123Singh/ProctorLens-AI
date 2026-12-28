@@ -65,6 +65,27 @@ The tables must be InnoDB. One transaction claims the UUID, inserts the legacy r
 
 The raw local JSON records the sync state at save time. The dashboard and new exports use the durable receipt. A matching UUID with different report content is a synchronization failure, and a malformed queued payload remains failed while other valid jobs can continue. Pending jobs are bound to their original host, port and schema. If rolling back the application version, keep the additive tables and keep the old mirror writer disabled until the pending UUIDs are reconciled.
 
+### Verify a workstation backup
+
+Set `$backupDirectory` to a new directory on private encrypted storage outside this repository. Close the local dashboard and OpenCV monitor before copying the workspace. Use the installed MySQL 8.4 client and a schema-scoped backup identity. The `-p` flag prompts privately for the password.
+
+```powershell
+New-Item -ItemType Directory -Path $backupDirectory
+$mysqlDump = 'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe'
+$dumpFile = Join-Path $backupDirectory 'examguard_db.sql'
+& $mysqlDump --single-transaction --no-tablespaces -h 127.0.0.1 -P 3306 -u '<backup-user>' -p "--result-file=$dumpFile" examguard_db
+if ($LASTEXITCODE -ne 0) { throw 'MySQL backup failed' }
+Copy-Item -LiteralPath .proctorlens/workspace.sqlite3 -Destination $backupDirectory
+foreach ($privateFolder in @('reports', 'evidence')) {
+    if (Test-Path -LiteralPath $privateFolder) {
+        Copy-Item -LiteralPath $privateFolder -Destination $backupDirectory -Recurse
+    }
+}
+Get-FileHash -LiteralPath $dumpFile, (Join-Path $backupDirectory 'workspace.sqlite3') -Algorithm SHA256
+```
+
+Verify the dump restores to a separate restricted schema and compare table counts. Check the copied SQLite file and confirm that completed reports and consented evidence open in the restored workspace before approving any historical import.
+
 ### MySQL validation
 
 Set the endpoint, schema, user, and password in the process environment. For PowerShell, use an interactive credential prompt.

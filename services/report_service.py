@@ -36,9 +36,10 @@ def csv_bytes(record):
                 "session_duration_s","minutes","calibration_status","status")
     counters = review_counts(record)
     session_fields = ("average_webcam_fps", "average_phone_latency_ms", "monitoring_pauses", "frame_gaps",
-                      "evidence_count", "automatic_evidence_consent")
+                      "frame_gap_s", "evidence_count", "automatic_evidence_consent")
     keys += metadata + ("session_started_at","event_started_at","planned_duration_s","active_duration_s","pause_s",
-                        "mysql_status","end_reason",*counters,*session_fields,"calibration_attempts","audit_history")
+                        "mysql_status","end_reason",*counters,*session_fields,"calibration_attempts","audit_history",
+                        "completed_at")
     timing = durations(record)
     writer.writerow(keys)
     for index, event in enumerate(record["timeline"] or [{}]):
@@ -54,7 +55,8 @@ def csv_bytes(record):
         row.update(timing, started_at=record.get("started_at"),
                    session_started_at=local_clock(record.get("started_at")),
                    event_started_at=local_clock(event.get("started_at")),
-                   mysql_status=record.get("mysql_status"), end_reason=record.get("end_reason"))
+                   mysql_status=record.get("mysql_status"), end_reason=record.get("end_reason"),
+                   completed_at=local_clock(record.get("completed_at")))
         for key in ("confirmed_at","ended_at","captured_at","confirmation_processed_at","recorded_at"):
             row[key] = local_clock(row.get(key))
         if record.get("automatic_evidence_consent") is False:
@@ -80,7 +82,7 @@ def export_name(record):
 
 
 def json_view(record):
-    fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at",
+    fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at", "completed_at",
               "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
               "pause_s", "frame_gaps", "frame_gap_s", "average_webcam_fps", "average_phone_latency_ms",
               "mysql_status",
@@ -140,13 +142,15 @@ def pdf(record, evidence_images=()):
         canvas.drawRightString(555,30,str(document.page))
     content = [Paragraph("Examination summary",heading)]
     details = []
-    for label, key in (("Candidate ID","candidate_id"),("Session","session_id"),("Started","started_at"),("Candidate","candidate"),
+    for label, key in (("Candidate ID","candidate_id"),("Session","session_id"),("Started","started_at"),
+                       ("Completed","completed_at"),("Candidate","candidate"),
                        ("Institution","institution"),("Exam","exam"),("Subject","subject"),
                        ("Review status","status"),("MySQL mirror","mysql_status"),("Ended","end_reason"),
                        ("Webcam FPS","average_webcam_fps"),
                        ("Phone inference (ms)","average_phone_latency_ms"),
-                       ("Monitoring pauses","monitoring_pauses"),("Frame gaps","frame_gaps")):
-        value = local_clock(record.get(key)) if key=="started_at" else record.get(key)
+                       ("Monitoring pauses","monitoring_pauses"),("Frame gaps","frame_gaps"),
+                       ("Frame gap duration (s)","frame_gap_s")):
+        value = local_clock(record.get(key)) if key in ("started_at", "completed_at") else record.get(key)
         details.append([p(label),p(display(value))])
     timing = durations(record)
     for key, value in review_counts(record).items():
@@ -214,8 +218,9 @@ def xlsx(record):
     append(sheet,["ProctorLens AI","Session summary"])
     for key in ("candidate_id","candidate","institution","exam","subject","session_id","started_at",
                 "calibration_status","status","evidence_count","mysql_status","end_reason",
-                "average_webcam_fps","average_phone_latency_ms","monitoring_pauses","frame_gaps"):
-        value = local_clock(record.get(key)) if key == "started_at" else record.get(key)
+                "average_webcam_fps","average_phone_latency_ms","monitoring_pauses","frame_gaps", "frame_gap_s",
+                "completed_at"):
+        value = local_clock(record.get(key)) if key in ("started_at", "completed_at") else record.get(key)
         append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
     for key, value in review_counts(record).items():
         append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])

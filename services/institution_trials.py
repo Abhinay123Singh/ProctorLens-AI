@@ -61,14 +61,30 @@ class BrowserRun:
     def start(self, session, _evidence_consent):
         if self.session is not None or not safe_id(session):
             raise PermissionError("This monitoring run cannot be started.")
+        snapshot = read_with_retry(self._claim, session)
+        self.session = session
+        return snapshot
+
+    def _claim(self, session):
+        finish_key = portal.digest(self.secret)
         with portal.authorized(self.store, self.token, portal.STUDENT) as (db, user):
+            # The first COMMIT may succeed even if its receipt is lost. Only the
+            # same authenticated assignment and server grant may resume that claim.
+            prior = db.execute("""SELECT e.snapshot FROM runs x JOIN exams e USING(session)
+                JOIN assignments a ON a.id=x.assignment JOIN roster r ON r.cid=a.cid
+                JOIN schedule s ON s.id=a.exam_id JOIN accounts u ON u.email=s.examiner
+                WHERE x.session=? AND x.assignment=? AND a.cid=? AND x.finish_key=?
+                    AND x.completed IS NULL AND x.deadline>? AND r.archived=0
+                    AND s.cancelled=0 AND u.enabled=1 AND u.role=?""",
+                (session, self.assignment, user["cid"], finish_key, time.time(), portal.STAFF)).fetchone()
+            if prior:
+                return json.loads(prior["snapshot"])
             snapshot = eligible(db, user, self.assignment)
             db.execute("INSERT INTO exams(session,snapshot) VALUES(?,?)", (session, json.dumps(snapshot)))
             db.execute("""INSERT INTO runs(session,assignment,started,consent,finish_key,deadline)
-                VALUES(?,?,?,1,?,?)""", (session, self.assignment, utc_now(), portal.digest(self.secret),
+                VALUES(?,?,?,1,?,?)""", (session, self.assignment, utc_now(), finish_key,
                                           time.time() + snapshot["minutes"] * 60 + 300))
             portal.audit(db, user["email"], "browser_exam_started", session)
-        self.session = session
         return snapshot
 
     def check(self):

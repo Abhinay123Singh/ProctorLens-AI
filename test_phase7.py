@@ -211,6 +211,17 @@ class EvidenceTests(unittest.TestCase):
             self.assertIsNone(evidence_service.image(self.root, record, ref, thumbnail=True))
             self.assertTrue(path.is_file())
 
+    def test_evidence_rejects_tiff_content_with_a_jpeg_filename(self):
+        from PIL import Image
+        from services import evidence_service
+
+        ref = "evidence/session_fixture/renamed.jpg"
+        path = self.root / ref
+        path.parent.mkdir(parents=True)
+        Image.new("RGB", (4, 4), "white").save(path, format="TIFF")
+        report = dict(session_id="fixture", timeline=[{"evidence": [ref]}])
+        self.assertIsNone(evidence_service.image(self.root, report, ref, thumbnail=True))
+
     def test_simulated_combined_session(self):
         """Run the real entrypoint against fake hardware and a fake MySQL adapter."""
         data, db = self.simulate_combined_session()

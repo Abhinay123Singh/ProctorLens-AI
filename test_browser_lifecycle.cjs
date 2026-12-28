@@ -110,6 +110,44 @@ async function startTrial() {
     return state;
 }
 
+async function annotatedFrames() {
+    return evaluate(`Array.from(document.querySelectorAll('iframe')).map(f => {
+        try {
+            const video = f.contentDocument.querySelector('video');
+            return video?.videoWidth === 1120 ? video.getVideoPlaybackQuality().totalVideoFrames : 0;
+        } catch { return 0; }
+    }).find(count => count > 0) || 0`);
+}
+
+async function icePath() {
+    return evaluate(`(async () => {
+        const peers = window.__plMedia.peers;
+        const stats = await peers.at(-1).getStats();
+        const transport = Array.from(stats.values()).find(row => row.type === 'transport' && row.selectedCandidatePairId);
+        const pair = transport && stats.get(transport.selectedCandidatePairId);
+        if (!pair) return null;
+        const local = stats.get(pair.localCandidateId);
+        const remote = stats.get(pair.remoteCandidateId);
+        return {local: local?.candidateType, remote: remote?.candidateType,
+                protocol: local?.relayProtocol || local?.protocol};
+    })()`);
+}
+
+async function checkFrameGap() {
+    await evaluate(`(async () => {
+        const media = window.__plMedia;
+        media.sender = media.peers.at(-1).getSenders().find(sender => sender.track?.kind === 'video');
+        media.heldTrack = media.sender.track;
+        await media.sender.replaceTrack(null);
+    })()`);
+    await until('missing frames are visible', () => evaluate("document.body.innerText.includes('Camera frames stopped arriving')"), 8000);
+    await evaluate('window.__plMedia.sender.replaceTrack(window.__plMedia.heldTrack)');
+    const recovered = await annotatedFrames();
+    await until('camera recovers on the same peer', async () => (await annotatedFrames()) > recovered + 5 &&
+        await evaluate("!document.body.innerText.includes('Camera frames stopped arriving')"), 8000);
+    console.log('PASS: temporary frame gap was shown and recovered on the same camera peer');
+}
+
 async function checkCameraStartupFailure(name, message) {
     await evaluate('window.__plMedia.startupError = ' + JSON.stringify({ name, message }));
     await openTrial();
@@ -156,10 +194,11 @@ async function run() {
         if (process.env.PL_BROWSER_TEST_DEBUG === '1' && msg.method === 'Runtime.consoleAPICalled') {
             const args = msg.params.args;
             const label = args[0]?.value;
-            if (label === 'connectionstatechange' || label === 'set component value' ||
-                label === 'Receive answer SDP' || label === 'RTCConfiguration:' ||
-                ['warning', 'error'].includes(msg.params.type)) {
-                console.log('Chrome:', label, args[1]?.value || '');
+            if (label === 'connectionstatechange') {
+                const state = args[1]?.value;
+                if (['new', 'connecting', 'connected', 'disconnected', 'failed', 'closed'].includes(state)) {
+                    console.log('Browser peer connection:', state);
+                }
             }
         }
         if (!pending.has(msg.id)) return;
@@ -206,6 +245,7 @@ async function run() {
     const first = await startTrial();
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
+    console.log('Selected ICE path (candidate types and protocol only)', await icePath());
     if (process.env.PL_BROWSER_TEST_DISCONNECT_ONLY === '1') {
         await clickCameraControl('Stop camera');
         await verifyShutdown(first.tracks.length, first.peers.length);
@@ -215,7 +255,14 @@ async function run() {
     }
     await click('Calibrate');
     await until('calibration pauses countdown', () => evaluate("document.body.innerText.includes('Remaining (paused)')"));
+    const duringCalibration = await annotatedFrames();
+    await until('annotated video advances during calibration', async () => (await annotatedFrames()) > duringCalibration + 5, 8000);
     await until('calibration concludes and countdown resumes', () => evaluate("document.body.innerText.includes('Failed: too few valid samples') && !document.body.innerText.includes('Remaining (paused)')"), 20000);
+    const afterCalibration = await annotatedFrames();
+    await until('annotated video advances after calibration', async () => (await annotatedFrames()) > afterCalibration + 5, 8000);
+    if (process.env.PL_BROWSER_TEST_FRAME_GAP === '1') await checkFrameGap();
+    const continued = await media();
+    assert.deepEqual(continued, first, 'calibration must preserve the browser camera track and peer');
     if (institutional) await sleep(12000);
     await click('Stop Examination');
     await verifyShutdown(first.tracks.length, first.peers.length);

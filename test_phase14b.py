@@ -180,7 +180,7 @@ class CloudConfigurationTests(unittest.TestCase):
             self.assertEqual(browser_monitor.rtc_configuration(), {"iceServers": []})
             self.assertTrue(browser_monitor.rtc_configuration(cloud=True)["iceServers"])
         raw = '[{"urls":["stun:stun.example.org:3478","turn:turn.example.org:3478"],"username":"trial","credential":"short-lived"}]'
-        with patch.object(browser_monitor, "setting", return_value=raw):
+        with patch.object(browser_monitor, "setting", side_effect={"PL_WEBRTC_ICE_SERVERS": raw}.get):
             self.assertEqual(browser_monitor.rtc_configuration()["iceServers"][0]["username"], "trial")
 
     def test_provider_and_invalid_configuration(self):
@@ -223,6 +223,36 @@ class CloudConfigurationTests(unittest.TestCase):
         self.assertIn("Browser webcam trial", [header.value for header in app.header])
         self.assertTrue(any(button.label == "Start browser examination" and button.disabled
                             for button in app.button))
+
+    def test_metered_uses_server_side_lookup_and_preserves_udp_port_80(self):
+        from aiortc.rtcicetransport import connection_kwargs
+        from streamlit_webrtc.config import compile_rtc_configuration
+
+        settings = {"METERED_TURN_DOMAIN": "fixture.metered.live",
+                    "METERED_TURN_CREDENTIAL_API_KEY": "fixture-lookup-key"}
+        servers = [{"urls": ["turn:relay.example.test:80", "turns:relay.example.test:443?transport=tcp"],
+                    "username": "trial", "credential": "temporary-password"}]
+        with patch.object(browser_monitor, "setting", side_effect=settings.get), patch("requests.get") as get:
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = servers
+            config = browser_monitor.rtc_configuration(cloud=True)
+            self.assertEqual(config, {"iceServers": servers})
+            self.assertEqual(get.call_args.kwargs["params"], {"apiKey": "fixture-lookup-key"})
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+            self.assertNotIn("fixture-lookup-key", str(config))
+            relay = connection_kwargs(compile_rtc_configuration(config).iceServers)
+            self.assertEqual(relay["turn_server"], ("relay.example.test", 80))
+            get.return_value.status_code = 401
+            with self.assertRaisesRegex(ValueError, "relay is unavailable"):
+                browser_monitor.rtc_configuration(cloud=True)
+            with patch.dict(settings, METERED_TURN_DOMAIN="fixture.metered.live.example.test"):
+                get.reset_mock()
+                with self.assertRaisesRegex(ValueError, "Metered app domain"):
+                    browser_monitor.rtc_configuration(cloud=True)
+                get.assert_not_called()
+            with patch.dict(settings, PL_WEBRTC_ICE_SERVERS="[]", PL_TURN_PROVIDER="metered"):
+                with self.assertRaisesRegex(ValueError, "Remove PL_WEBRTC_ICE_SERVERS"):
+                    browser_monitor.rtc_configuration(cloud=True)
 
     def test_cloud_start_provisioning_failure_is_safe_and_can_retry(self):
         from streamlit.testing.v1 import AppTest

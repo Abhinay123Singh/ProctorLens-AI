@@ -146,6 +146,28 @@ def main():
     portal.cancel_assignment(store, staff_token, cancelled["id"])
     denied(lambda: exams.BrowserRun(store, user_token, cancelled["id"], consent=True))
 
+    portal.schedule(store, staff_token, "Admission retry", "Testing", today, 1, examiner, "Fixture", [cid])
+    retry_assignment = next(row for row in portal.workspace(store, user_token)[2] if row["exam"] == "Admission retry")
+    admitted = exams.BrowserRun(store, user_token, retry_assignment["id"], consent=True)
+    original_claim = admitted._claim
+    attempts = 0
+
+    def claim_after_lost_receipt(session):
+        nonlocal attempts
+        attempts += 1
+        snapshot = original_claim(session)
+        if attempts == 1:
+            raise institution_db.StorageUnavailable("Synthetic commit receipt loss", transient=True)
+        return snapshot
+
+    retry_session = uuid4().hex
+    with patch.object(admitted, "_claim", side_effect=claim_after_lost_receipt):
+        assert admitted.start(retry_session, False)["assignment_id"] == retry_assignment["id"]
+    assert attempts == 2
+    denied(lambda: exams.BrowserRun(store, user_token, retry_assignment["id"], consent=True))
+    admitted.finish(summary(retry_session))
+    assert sum(row["session_id"] == retry_session for row in portal.reports(store, staff_token)[0]) == 1
+
     institution_db.migrate(beta)
     with TemporaryDirectory() as folder:
         root = Path(folder)

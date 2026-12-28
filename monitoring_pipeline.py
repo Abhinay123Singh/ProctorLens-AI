@@ -104,6 +104,11 @@ class MonitoringPipeline:
             return True
         return False
 
+    def interrupt_calibration(self, now):
+        if self.calibration.active:
+            self.calibration.interrupt()
+            self.analytics.resume(now, "interrupted", self.calibration.message)
+
     def process(self, frame):
         if self.closed or self.analytics is None:
             raise RuntimeError("Monitoring session is inactive.")
@@ -383,8 +388,10 @@ class MonitoringPipeline:
             return self.summary
         now = time.monotonic() if now is None else now
         if interrupted:
+            last_frame = self.analytics.last_frame
             self.analytics.records.append(dict(event="Camera interruption",
-                                               start_s=now-self.start_time, duration=None))
+                                               start_s=(last_frame if last_frame is not None else now)-self.start_time,
+                                               duration=now-last_frame if last_frame is not None else None))
         try:
             self.close(diagnostics=diagnostics)
         except Exception as error:
