@@ -18,6 +18,17 @@ from session_analytics import SessionAnalytics
 
 
 class Phase10Tests(unittest.TestCase):
+    def test_finger_context_has_no_automatic_photo_even_with_evidence_enabled(self):
+        session = SessionAnalytics("fixture", 10)
+        monitor = SimpleNamespace(warning_issued=False)
+        session.observe(monitor, 0, "Frequent Finger Changes", 12)
+        session.observe(monitor, 0, "Frequent Finger Changes", 13)
+        evidence = SimpleNamespace(files={}, failures={}, enabled=True)
+        report = session.finish(14, SimpleNamespace(events=[]), evidence=evidence)
+        observation, = report["observations"]
+        self.assertEqual(observation["evidence_status"], "Context only · no automatic photo")
+        self.assertFalse(observation.get("evidence"))
+
     def test_repeated_calibration_preserves_result_and_pauses_countdown(self):
         session = SessionAnalytics("demo",100,cooldown=5)
         self.assertTrue(session.request(113.2676))

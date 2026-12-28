@@ -2,7 +2,7 @@
 
 SQLite is the source of truth for identity, scheduling, assignment scope, consent, and review. Canonical local JSON and CSV hold raw observations and grouped timeline episodes. Session JPEGs remain on disk. MySQL optionally mirrors a completed run and its observations.
 
-The Phase 14A synthetic browser trial has no database or evidence access. Its report is retained in memory for the current Streamlit session and can be downloaded as JSON. Authenticated examination persistence remains on the local workstation.
+The public synthetic trial keeps its downloadable JSON in Streamlit session memory. The restricted institutional application uses a separate TLS MySQL schema for accounts, assignments, reports and reviews.
 
 ## SQLite schema
 
@@ -22,9 +22,12 @@ The schema comes from [`services/registry.py`](../services/registry.py) and [`se
 | `runs` | `session` PK and FK to exams, `assignment` unique FK to assignments, `started`, `completed`, `seconds`, `observations`, `calibration`, `consent` |
 | `captures` | Composite PK `(session, reference)`, `session` FK to runs, `reference` relative path |
 | `reviews` | `id` integer PK, `session`, `episode`, `state`, `remarks`, `reviewer`, `recorded_at`. The session, episode, and reviewer are logical references. |
-| `mysql_attempts` | `session` text PK, `result` JSON receipt or null while the outcome is unconfirmed. Created on the first configured mirror attempt. |
+| `assignment_cancellations` | One cancellation per assignment FK, with a UTC timestamp |
+| `schedule_requests` | Unique request ID, input signature and schedule FK |
+| `mysql_outbox` | One entry per session UUID, with destination, status, retry payload and confirmed receipt |
+| `mysql_attempts` | Historical mirror claims and receipts retained for reconciliation |
 
-The schema declares foreign keys. The connection factory does not explicitly enable SQLite foreign-key enforcement, so the application also relies on explicit checks and unique constraints. It uses parameterized SQL and scoped transactions for operations such as account and candidate email updates. See the [entity diagram](architecture.md#database-entity-relationships).
+The connection factory enables SQLite foreign keys. The application uses parameterized SQL and scoped transactions for accounts, assignments and reviews. See the [entity diagram](architecture.md#database-entity-relationships).
 
 ### Authentication and session management
 
@@ -32,7 +35,7 @@ The console setup creates the first administrator and schema. Local access is ga
 
 ### Scheduling and review
 
-An administrator or examiner schedules an exam and selects active candidates. An examiner schedules work under their own account and operates within roster and assignment scope. The dated assignment can start once. At start, the monitor assigns a UUID, stores the exam snapshot and consent, and records completion metadata after finalization.
+An administrator or examiner schedules an exam and selects active candidates. An examiner operates within roster and assignment scope. Replaying the same request returns the existing schedule. Matching the candidate, title, subject, date and duration requires intentional retake confirmation. Staff can cancel or reschedule one unstarted assignment. At start, the monitor assigns a UUID and stores the exam snapshot and consent.
 
 Raw observations in `reports/review_summary_<session>.json` retain event IDs, timing and any associated evidence. `reports/review_timeline_<session>.csv` stores grouped review episodes. `captures.reference` associates an eligible JPEG path with the run. The report loader projects the latest decision onto each timeline episode from the append-only review entries in application behavior. The log stores the signed-in reviewer and a UTC date, and retains earlier decisions. The files and database are writable by workstation users with filesystem access, so the audit is not a tamper-evident ledger.
 
@@ -42,10 +45,25 @@ Raw observations in `reports/review_summary_<session>.json` retain event IDs, ti
 | --- | --- |
 | `exam_sessions` | Auto-increment PK `session_id`, plus `candidate_name`, `start_time`, `end_time`, `total_warnings`, `phone_observations`, `review_required` |
 | `exam_events` | `session_id` joined to `exam_sessions`, plus `event_time`, `event_name`, `category`, `duration`, `confidence`, `source` |
+| `proctorlens_mirror_sessions` | Local `session_uuid` primary key, unique numeric `legacy_session_id`, finalized `report` JSON and timestamp |
 
-Both tables must be InnoDB. The repository supplies the adapter and schema checks. It does not supply authoritative MySQL DDL or assert an event-table PK or FK constraint that was not inspected live. The [adapter](../database.py) checks the expected schema, inserts the session and observations, updates completion, and commits as one transaction. The local report records `saved`, `failed`, or `local` and can be written when the mirror is unavailable. Dashboard lookups associate a confirmed mirror using the server/schema identity and MySQL ID, keeping ambiguous collisions separate.
+The tables must be InnoDB. One transaction claims the UUID, inserts the legacy rows, stores the finalized report and links the numeric session ID. A retry after an interrupted commit returns the original receipt. The JSON retains observation IDs, UTC timestamps, calibration, durations and timing metrics. The SQLite review trail supplies the latest review decisions to local exports.
 
-Before upgrading an existing workstation, stop Streamlit and the camera monitor, then back up `.proctorlens/`, `reports/`, and `evidence/` together. Phase 12 creates the optional SQLite attempt table on demand and leaves existing records intact. There is no MySQL schema migration. A local claim survives process restarts and prevents submitting the same UUID twice from that workspace. If a connection fails or the outcome is ambiguous, keep the receipt and reconcile the live database before any manual intervention. The application does not automatically resend claimed sessions.
+### Install and recover
+
+1. Stop workstation writers and take verified backups of MySQL, `.proctorlens/`, `reports/` and `evidence/`. Use a migration account and run `python verify_mysql.py --install-mirror-schema --confirm-schema examguard_db`. This creates only the UUID table and preserves the existing rows.
+2. Set up a dedicated application account with the grants below. Set its password privately. For a remote mirror set `PL_DB_SSL_CA` and use the certificate’s hostname.
+
+   ```sql
+   GRANT SELECT, INSERT, UPDATE ON examguard_db.exam_sessions TO 'proctorlens_mirror'@'localhost';
+   GRANT SELECT, INSERT ON examguard_db.exam_events TO 'proctorlens_mirror'@'localhost';
+   GRANT SELECT, INSERT, UPDATE ON examguard_db.proctorlens_mirror_sessions TO 'proctorlens_mirror'@'localhost';
+   ```
+
+3. Set `PL_DB_HOST`, `PL_DB_PORT`, `PL_DB_NAME`, `PL_DB_USER` and `PL_DB_PASSWORD` in the shell that starts the loopback dashboard. The monitor inherits that process environment. The app does not load `.env` automatically. **Settings → Workstation MySQL mirror** or `python verify_mysql.py --retry-pending` retries queued work after connectivity or access is restored.
+4. Use `python verify_mysql.py --backfill` for a read-only preview. After operator approval of the historical inserts, run `python verify_mysql.py --backfill --apply --confirm-schema examguard_db`. It accepts canonical UUID reports explicitly saved in local mode, and current-format reports that never reached the queue and match the configured destination. Resolve any unconfirmed legacy attempts independently.
+
+The raw local JSON records the sync state at save time. The dashboard and new exports use the current receipt. Pending jobs are bound to their original host, port and schema. If rolling back the application version, keep the additive tables and keep the old mirror writer disabled until the pending UUIDs are reconciled.
 
 ### MySQL validation
 
@@ -65,9 +83,25 @@ Run `python verify_mysql.py --audit` with the normal read credentials to inspect
 ```powershell
 $env:PL_DB_NAME = 'examguard_test'
 .\venv\Scripts\python.exe verify_mysql.py --rollback-check examguard_test
+.\venv\Scripts\python.exe verify_mysql.py --sync-check examguard_test
 ```
 
-The command reads back the synthetic session and observation, rolls back, and verifies that neither remains. The auto-increment counter may still advance. Phase 11's driver tests were simulated. The live server responded with MySQL 1045 when checked without credentials. Authenticated schema access, live writes, and live reads remain unverified.
+The rollback check verifies that neither synthetic row remains. The sync check commits one new synthetic session with two observations to the test schema and verifies the counts after a lost receipt and concurrent retries.
+
+```sql
+SELECT session_id, start_time, end_time FROM exam_sessions ORDER BY session_id DESC LIMIT 10;
+SELECT session_id, event_time, event_name FROM exam_events WHERE session_id = 123 ORDER BY event_time;
+SELECT (SELECT COUNT(*) FROM exam_sessions) AS sessions,
+       (SELECT COUNT(*) FROM exam_events) AS events;
+SELECT COUNT(*) AS orphan_events FROM exam_events e
+LEFT JOIN exam_sessions s ON s.session_id = e.session_id WHERE s.session_id IS NULL;
+SELECT m.session_uuid, m.legacy_session_id,
+       JSON_LENGTH(m.report, '$.observations') AS expected_events,
+       (SELECT COUNT(*) FROM exam_events e WHERE e.session_id = m.legacy_session_id) AS actual_events
+FROM proctorlens_mirror_sessions m ORDER BY m.synced_at DESC LIMIT 10;
+```
+
+Replace `123` with a numeric session ID from the first query. [MySQL transaction reference](https://dev.mysql.com/doc/refman/8.4/en/innodb-autocommit-commit-rollback.html)
 
 ## Privacy and retention
 

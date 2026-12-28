@@ -66,12 +66,39 @@ def test_interrupted_negotiation_does_not_end_a_trial():
     processor.request_stop.assert_called_once_with("Browser camera disconnected", interrupted=True)
 
 
-def test_no_camera_start_can_acknowledge_shutdown_and_retry():
+def test_no_camera_start_can_retry_without_an_acknowledgement():
     transport = BrowserTransport()
     transport.request_shutdown()
     transport.observe(SimpleNamespace(state=SimpleNamespace(playing=False, signalling=False),
                                       input_video_track=None, output_video_track=None))
-    assert transport.shutdown_confirmed({"ended": True, "started": False}, now=transport.idle_since+2)
+    status = {"ended": True, "started": False}
+    assert not transport.can_reset_setup(status, now=transport.stop_sent_at)
+    assert transport.can_reset_setup(status, now=transport.stop_sent_at+2)
+    assert not transport.shutdown_confirmed(status, now=transport.stop_sent_at+2)
+
+
+def test_long_institutional_exam_receives_fresh_turn_credentials():
+    from dashboard_ui import browser_monitor
+    from aiortc.rtcicetransport import connection_kwargs
+    from streamlit_webrtc.config import compile_rtc_configuration
+
+    settings = {"CLOUDFLARE_TURN_KEY_ID": "fixture-id", "CLOUDFLARE_TURN_KEY_API_TOKEN": "fixture-key"}
+    tls = "turns:turn.cloudflare.com:443?transport=tcp"
+    udp = "turn:turn.cloudflare.com:3478?transport=udp"
+    with patch.object(browser_monitor, "setting", side_effect=settings.get), patch("requests.post") as post:
+        post.return_value.status_code = 201
+        post.return_value.json.return_value = {"iceServers": [
+            {"urls": [udp, tls], "username": "fixture-user", "credential": "temporary-secret"}
+        ]}
+        config = browser_monitor.rtc_configuration(cloud=True, long_running=True)
+        browser_monitor.rtc_configuration(cloud=True, long_running=True)
+    assert post.call_count == 2
+    assert post.call_args.kwargs["json"] == {"ttl": 10800}
+    assert post.call_args.kwargs["allow_redirects"] is False
+    assert config["iceServers"][0]["urls"] == [tls, udp]
+    assert "fixture-key" not in str(config)
+    server = connection_kwargs(compile_rtc_configuration(config).iceServers)
+    assert server["turn_ssl"] and server["turn_server"] == ("turn.cloudflare.com", 443)
 
 
 def test_transaction_rolls_back_and_reconnects_after_interruption():

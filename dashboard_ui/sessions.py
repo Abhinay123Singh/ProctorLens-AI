@@ -71,8 +71,12 @@ def detail(s, *, institutional=False):
     storage = s.get("mysql_status")
     if storage == "failed":
         st.warning("MySQL sync could not be confirmed. The local report was saved.")
+    elif storage == "pending":
+        st.info("Local report saved. MySQL synchronization is pending.")
     elif storage == "saved":
         st.caption("MySQL mirror saved.")
+    elif storage == "local":
+        st.caption("Local report saved.")
     elif storage == "institutional":
         st.caption("Saved in institutional storage.")
     elif storage == "local":

@@ -24,6 +24,8 @@ license: agpl-3.0
 
 ProctorLens AI analyzes consented webcam input and turns observations into a session timeline. An examiner can inspect timing, model confidence, camera conditions and any authorized local evidence, then record a review decision. Institutions can run the desktop workspace or a restricted browser deployment with persistent MySQL. The [synthetic demo](https://proctorlens-ai.streamlit.app/) runs separately.
 
+Examiners need a way to find observations worth reviewing in a long session while keeping candidate identity, exam timing and consent attached to the report. The workspace preserves that context and records the examiner’s decision alongside the original timing.
+
 | Implemented capability | What it supports |
 | --- | --- |
 | Exam scheduling and role-scoped access | Administrators manage accounts and schedules. Examiners work with their assigned exams and sessions. Candidates see their own assignments. |
@@ -175,11 +177,11 @@ Set variables in the launching process. [The environment template](.env.example)
 | `PL_DB_NAME` | Existing MySQL schema, default `examguard_db`. |
 | `PL_DB_USER`, `PL_DB_PASSWORD` | Set both to enable the optional mirror. Supply them through the process environment. |
 
-SQLite initializes through the administrator setup. For MySQL, provision the existing `exam_sessions` and `exam_events` schema separately and use a limited-privilege application account. Run `python verify_mysql.py` with credentials loaded to check the schema without writing rows. For the optional rollback check, point `PL_DB_NAME` at a dedicated existing test schema and run `python verify_mysql.py --rollback-check examguard_test`. See [database setup and validation](docs/database.md#mysql-validation).
+SQLite initializes through administrator setup. To enable the optional MySQL mirror, use a limited-privilege account and install the additive UUID mapping table for the existing `exam_sessions` and `exam_events` schema. Run `python verify_mysql.py` to verify the selected schema without writing rows. The dashboard exposes the current sync receipt and a retry control. See [migration, recovery, and verification queries](docs/database.md#install-and-recover).
 
 ## Reports and privacy
 
-- SQLite stores workspace state and review decisions. Local JSON and CSV store session measurements and timelines. MySQL can mirror completed sessions and observations in a transaction.
+- SQLite stores workspace state, pending MySQL synchronization and review decisions. Local JSON and CSV store session measurements and timelines. The optional MySQL mirror writes a completed report and its observations in one transaction keyed by the application session UUID.
 - PDF summarizes the session and review audit. XLSX includes session, observations, reviews, and analytics sheets. CSV provides one row per timeline episode with distinct session and event timestamps. JSON exports the authorized session view.
 - Passwords are hashed with Argon2id. The local workspace requires an authenticated loopback request and service-level role checks. Keep the workstation and its backups private.
 - **No photos** still permits desktop observations and prevents automatic image capture. With consent, authorized reviewers can view eligible linked evidence and explicitly include previews in a PDF. Use the evidence availability setting and the session-scoped cleanup command under the institution’s retention policy. [Evidence retention and privacy](docs/database.md#privacy-and-retention)
@@ -194,7 +196,7 @@ python -m pytest -q
 python -m pip check
 ```
 
-See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](docs/testing.md). Automated camera and MySQL coverage uses simulated hardware and driver responses. A separate manual workstation run recorded **13.96 webcam FPS**, **99.30 ms mean phone inference latency**, and **zero recorded frame interruptions**. These are measurements from one run. Labeled model-accuracy results and an authenticated live MySQL recheck remain unverified.
+The Phase 16 checks use generated media in browser automation and real verified-TLS MySQL in disposable schemas. The Windows CPU smoke measured **7.54 s cold** and **0.60 s warm** for model startup, with first YOLO sample times of **1593.74 ms** and **615.01 ms**. An earlier manual workstation run measured **13.96 webcam FPS** and **99.30 ms mean phone inference latency**. Results are run-specific. Physical hosted acceptance and labeled model accuracy remain open. [Phase 16 verification](PHASE_16_REPORT.md) · [Benchmark methodology](docs/testing.md)
 
 ## Screenshots
 

@@ -55,8 +55,7 @@ def main():
             landing.render(True)
             return
         accounts.profile(user,token)
-        if "flash" in st.session_state:
-            st.success(st.session_state.pop("flash"))
+        accounts.show_flash()
         if user["role"]==portal.STUDENT:
             accounts.student(token,profiles[0],rows)
             return
@@ -64,8 +63,7 @@ def main():
         if errors:
             st.warning(f"{len(errors)} reports skipped.")
     navigation.render(demo,source)
-    if "flash" in st.session_state:
-        st.success(st.session_state.pop("flash"))
+    accounts.show_flash()
     if page == "Overview":
         overview.render(records,profiles,demo)
     elif page == "Candidates":

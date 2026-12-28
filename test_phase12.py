@@ -14,7 +14,7 @@ from unittest.mock import patch
 from openpyxl import load_workbook
 from PIL import Image
 
-from database import mirror_once
+from database import enqueue, queued_status, retry
 from review_engine import covered
 from services import data_service, portal, registry, report_service
 from session_analytics import SessionAnalytics
@@ -51,14 +51,44 @@ class ReleaseTests(unittest.TestCase):
         snapshot = {"session_id":"fixture"}
         receipt = dict(mysql_status="saved",mysql_session_id=42,mysql_server="fixture/schema")
         with patch("database.configured",return_value=True),patch("database.mirror",return_value=receipt) as remote:
-            self.assertEqual(mirror_once(self.root,snapshot,"Synthetic",1,1),receipt)
-            self.assertEqual(mirror_once(self.root,snapshot,"Synthetic",1,1),receipt)
-            remote.assert_called_once()
             with registry.connection(self.root) as db:
+                enqueue(db,snapshot,"Synthetic",1,1)
+                db.execute("CREATE TABLE mysql_attempts(session TEXT PRIMARY KEY,result TEXT)")
                 db.execute("INSERT INTO mysql_attempts(session) VALUES(?)",("interrupted",))
-            self.assertEqual(mirror_once(self.root,{"session_id":"interrupted"},"Synthetic",1,1),
-                             dict(mysql_status="failed"))
+                enqueue(db,{"session_id":"interrupted"},"Synthetic",1,1)
+            self.assertEqual(retry(self.root), {"fixture": "saved"})
+            self.assertEqual(retry(self.root), {})
+            self.assertEqual(queued_status(self.root), {"fixture": receipt, "interrupted": {"mysql_status": "failed"}})
             remote.assert_called_once()
+
+    def test_mysql_pending_survives_process_restart_and_target_change(self):
+        snapshot = {"session_id": "pending-fixture"}
+        receipt = dict(mysql_status="saved", mysql_session_id=42, mysql_server="fixture/schema")
+        with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture", PL_DB_NAME="one_test"), \
+                patch("database.mirror", side_effect=[{"mysql_status": "pending"}, receipt]) as remote:
+            with registry.connection(self.root) as db:
+                enqueue(db, snapshot, "Synthetic", 0, 0)
+            self.assertEqual(retry(self.root), {"pending-fixture": "pending"})
+            self.assertEqual(queued_status(self.root)["pending-fixture"]["mysql_status"], "pending")
+            with patch.dict("os.environ", PL_DB_NAME="other_test"):
+                self.assertEqual(retry(self.root), {})
+            self.assertEqual(retry(self.root), {"pending-fixture": "saved"})
+            self.assertEqual(queued_status(self.root)["pending-fixture"], receipt)
+            self.assertEqual(remote.call_count, 2)
+
+    def test_backfill_dry_run_excludes_uncertain_legacy_reports(self):
+        from uuid import uuid4
+        from verify_mysql import backfill
+
+        folder = self.root / "reports"
+        folder.mkdir()
+        for status in ("local", "failed", "saved"):
+            sid = uuid4().hex
+            record = dict(session_id=sid, started_at="2026-12-28T10:00:00+00:00",
+                          candidate="Synthetic", mysql_status=status, observations=[])
+            (folder / f"review_summary_{sid}.json").write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(backfill(self.root), {"eligible": 1, "unconfirmed_or_legacy": 2})
+        self.assertFalse((self.root / ".proctorlens").exists())
 
     def test_review_validation_and_persistence_after_new_sign_in(self):
         password = secrets.token_urlsafe()

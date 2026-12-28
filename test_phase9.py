@@ -94,8 +94,8 @@ class PortalTests(unittest.TestCase):
         folder = self.root/"reports"
         folder.mkdir()
         (folder/"review_summary_9.json").write_text(json.dumps(dict(candidate_id=cid)))
-        for sid in (8,str(uuid4())):
-            p.schedule(self.root,self.admin,"Term","Math",date.today(),10,staff,"Read",[cid])
+        for index, sid in enumerate((8,str(uuid4()))):
+            p.schedule(self.root,self.admin,"Term","Math",date.today(),10,staff,"Read",[cid],retake=index == 1)
             a = next(r for r in p.workspace(self.root,student)[2] if not r["session"])
             with self.assertRaises(PermissionError):
                 p.prepare(self.root,t,a["id"])
@@ -120,6 +120,34 @@ class PortalTests(unittest.TestCase):
         p.schedule(self.root,t,"Next","Math",date.today()+timedelta(days=1),10,staff,"Read",[cid])
         with self.assertRaises(PermissionError):
             p.prepare(self.root,student,p.workspace(self.root,student)[2][0]["id"])
+
+    def test_duplicate_requests_cancellation_and_reschedule_are_assignment_scoped(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        examiner = "staff@test.org"
+        p.manage(self.root, self.admin, "create", examiner, p.STAFF, self.pw)
+        first = p.register(self.root, "First", "first@test.org", self.pw)
+        second = p.register(self.root, "Second", "second@test.org", self.pw)
+        today = date.today()
+        request = uuid4().hex
+        args = self.root, self.admin, "Term", "Math", today, 10, examiner, "Read", [first, second]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(lambda _: p.schedule(*args, request_id=request), range(2)))
+        self.assertEqual(ids[0], ids[1])
+        with self.assertRaisesRegex(ValueError, "identical assignment"):
+            p.schedule(*args)
+        candidates = {row["cid"]: row for row in p.workspace(self.root, self.admin)[2]}
+        p.cancel_assignment(self.root, self.admin, candidates[first]["id"])
+        candidate_token = p.login(self.root, "first@test.org", self.pw)
+        with self.assertRaises(PermissionError):
+            p.prepare(self.root, candidate_token, candidates[first]["id"], "fixture")
+        p.reschedule_assignment(self.root, self.admin, candidates[second]["id"], today + timedelta(days=1), 11)
+        rows = {row["cid"]: row for row in p.workspace(self.root, self.admin)[2]}
+        self.assertTrue(rows[first]["cancelled"])
+        self.assertEqual(rows[first]["day"], today.isoformat())
+        self.assertEqual(rows[second]["id"], candidates[second]["id"])
+        self.assertEqual(rows[second]["day"], (today + timedelta(days=1)).isoformat())
+        self.assertEqual(rows[second]["minutes"], 11)
 
     def test_time(self):
         self.assertEqual([p.remaining(5,1,t) for t in (5,64.9,65,70)],[60,1,0,0])
@@ -263,7 +291,7 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(row["completed"])
         self.assertEqual(row["session"],summary["session_id"])
         self.assertNotEqual(row["session"], "17")
-        self.assertEqual(summary["mysql_session_id"], 17)
+        self.assertEqual(summary["mysql_status"], "pending")
         self.assertEqual(summary["end_reason"], "Ended by user" if end_with_q else "Time limit reached")
         if not end_with_q:
             self.assertGreater(summary["raw_event_count"], 0)
@@ -271,6 +299,8 @@ class PortalTests(unittest.TestCase):
         db.finish_session.assert_called_once()
         staff = p.login(root,"staff@test.org",self.pw)
         record = p.reports(root,staff)[0][0]
+        self.assertEqual(record["mysql_session_id"], 17)
+        self.assertEqual(record["mysql_status"], "saved")
         self.assertEqual(record["candidate_id"],cid)
         if consent:
             self.assertTrue(p.evidence(root,staff,record,record["evidence_references"][0]))

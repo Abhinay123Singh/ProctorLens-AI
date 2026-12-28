@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS runs(
  started TEXT, completed TEXT, seconds REAL, observations INTEGER, calibration TEXT, consent INTEGER);
 CREATE TABLE IF NOT EXISTS captures(
  session TEXT REFERENCES runs(session), reference TEXT, PRIMARY KEY(session,reference));
+CREATE TABLE IF NOT EXISTS assignment_cancellations(
+ assignment INTEGER PRIMARY KEY REFERENCES assignments(id), cancelled_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS schedule_requests(
+ request_id TEXT PRIMARY KEY, signature TEXT NOT NULL, exam_id INTEGER NOT NULL REFERENCES schedule(id));
 """
 
 def connection(root):
@@ -307,40 +311,108 @@ def manage(root,token,action,value,role=None,password=None):
             raise PermissionError("Invalid account action.")
 
 
-def schedule(root,token,exam,subject,day,minutes,examiner,instructions,cids):
+def validate_exam_date(db, day, minutes):
+    maximum = 720
+    if isinstance(db, Transaction):
+        from .institution_trials import MAX_MINUTES
+        maximum = MAX_MINUTES
+    if not isinstance(day, date) or day < exam_date(db) or type(minutes) is not int or not 1 <= minutes <= maximum:
+        raise ValueError(f"Choose today or later and a duration of 1–{maximum} minutes.")
+
+
+def duplicate_assignment(db, cids, exam, subject, day, minutes, *, exclude=None):
+    ids = ",".join("?" for _ in cids)
+    legacy = " AND s.cancelled=0" if isinstance(db, Transaction) else ""
+    rows = db.execute(f"""SELECT s.exam,s.subject FROM schedule s JOIN assignments a ON a.exam_id=s.id
+        LEFT JOIN assignment_cancellations c ON c.assignment=a.id
+        WHERE s.day=? AND s.minutes=? AND a.cid IN ({ids}) AND c.assignment IS NULL
+            AND (? IS NULL OR a.id<>?) {legacy}""", (day, minutes, *sorted(cids), exclude, exclude))
+    return any(row["exam"].casefold() == exam.casefold() and row["subject"].casefold() == subject.casefold()
+               for row in rows)
+
+
+def schedule(root,token,exam,subject,day,minutes,examiner,instructions,cids, *, retake=False, request_id=None):
     with authorized(root,token,ADMIN,STAFF) as (db,u):
         if u["role"]==STAFF and examiner!=u["email"]:
             raise PermissionError
         if not db.execute("SELECT 1 FROM accounts WHERE email=? AND role=? AND enabled=1",
                           (examiner,STAFF)).fetchone():
             raise ValueError("Select an active examiner.")
-        maximum = 720
-        if isinstance(db, Transaction):
-            from .institution_trials import MAX_MINUTES
-            maximum = MAX_MINUTES
-        if day<exam_date(db) or not isinstance(minutes,int) or not 1<=minutes<=maximum:
-            raise ValueError(f"Choose today or later and a duration of 1–{maximum} minutes.")
+        validate_exam_date(db, day, minutes)
+        cids = set(cids)
         allowed = {p["candidate_id"] for p in people(db,u) if not p["archived"]}
-        if not cids or not set(cids)<=allowed:
+        if not cids or not cids <= allowed:
             raise ValueError("Select active candidates within your roster.")
+        exam, subject = clean("Exam", exam), clean("Subject", subject)
+        instructions = clean("Instructions", instructions, 2000)
+        day = day.isoformat()
+        if request_id is not None:
+            if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+                raise ValueError("Invalid scheduling request.")
+            signature = digest(json.dumps([u["email"], exam, subject, day, minutes, examiner, instructions,
+                                           sorted(cids), retake is True], ensure_ascii=False))
+            prior = db.execute("SELECT signature,exam_id FROM schedule_requests WHERE request_id=?",
+                               (request_id,)).fetchone()
+            if prior:
+                if prior["signature"] != signature:
+                    raise ValueError("The scheduling form changed. Refresh it and submit again.")
+                return prior["exam_id"]
+        if retake is not True and duplicate_assignment(db, cids, exam, subject, day, minutes):
+            raise ValueError("An identical assignment already exists. Confirm an intentional retake to continue.")
         eid = db.execute("""INSERT INTO schedule(exam,subject,day,minutes,examiner,instructions)
-            VALUES(?,?,?,?,?,?)""",(clean("Exam",exam),clean("Subject",subject),day.isoformat(),
-            minutes,examiner,clean("Instructions",instructions,2000))).lastrowid
-        for cid in set(cids):
+            VALUES(?,?,?,?,?,?)""",(exam,subject,day,minutes,examiner,instructions)).lastrowid
+        for cid in sorted(cids):
             ensure_roster(db, cid)
             db.execute("INSERT INTO assignments(exam_id,cid) VALUES(?,?)",(eid,cid))
+        if request_id is not None:
+            db.execute("INSERT INTO schedule_requests(request_id,signature,exam_id) VALUES(?,?,?)",
+                       (request_id,signature,eid))
         audit(db, u["email"], "examination_scheduled", eid)
         return eid
 
 def assigned(db,u):
-    extra = ",s.id AS exam_id,s.cancelled,r.deadline" if isinstance(db, Transaction) else ""
+    hosted = isinstance(db, Transaction)
+    extra = ",r.deadline" if hosted else ""
+    cancelled = "s.cancelled=1 OR " if hosted else ""
     return [dict(r) for r in db.execute("""SELECT a.id,a.cid,s.exam,s.subject,s.day,s.minutes,
-        s.instructions,s.examiner,r.session,r.started,r.completed,r.seconds,r.observations,r.calibration
+        s.instructions,s.examiner,r.session,r.started,r.completed,r.seconds,r.observations,r.calibration,
+        s.id AS exam_id, CASE WHEN """ + cancelled + """c.assignment IS NOT NULL THEN 1 ELSE 0 END AS cancelled
         """ + extra + """
         FROM assignments a JOIN schedule s ON a.exam_id=s.id LEFT JOIN runs r ON r.assignment=a.id
+        LEFT JOIN assignment_cancellations c ON c.assignment=a.id
         WHERE ? OR s.examiner=? OR a.cid=? ORDER BY day DESC,a.id DESC""",
         (u["role"]==ADMIN,u["email"] if u["role"]==STAFF else None,
          u["cid"] if u["role"]==STUDENT else None))]
+
+def pending_assignment(db, user, assignment):
+    row = next((item for item in assigned(db, user) if item["id"] == assignment), None)
+    if not row or row["cancelled"] or row["session"]:
+        raise PermissionError("Choose an available assignment that has not started.")
+    return row
+
+
+def cancel_assignment(root, token, assignment):
+    with authorized(root, token, ADMIN, STAFF) as (db, user):
+        row = pending_assignment(db, user, assignment)
+        db.execute("INSERT INTO assignment_cancellations(assignment,cancelled_at) VALUES(?,?)",
+                   (row["id"], datetime.now(timezone.utc).isoformat()))
+        audit(db, user["email"], "assignment_cancelled", row["id"])
+
+
+def reschedule_assignment(root, token, assignment, day, minutes, *, retake=False):
+    with authorized(root, token, ADMIN, STAFF) as (db, user):
+        row = pending_assignment(db, user, assignment)
+        validate_exam_date(db, day, minutes)
+        day = day.isoformat()
+        if (day, minutes) == (row["day"], row["minutes"]):
+            return
+        if retake is not True and duplicate_assignment(
+                db, {row["cid"]}, row["exam"], row["subject"], day, minutes, exclude=row["id"]):
+            raise ValueError("An identical assignment already exists on that date.")
+        schedule_id = db.execute("""INSERT INTO schedule(exam,subject,day,minutes,examiner,instructions)
+            VALUES(?,?,?,?,?,?)""", (row["exam"],row["subject"],day,minutes,row["examiner"],row["instructions"])).lastrowid
+        db.execute("UPDATE assignments SET exam_id=? WHERE id=?", (schedule_id, assignment))
+        audit(db, user["email"], "assignment_rescheduled", assignment)
 
 def workspace(root,token):
     with authorized(root,token,ADMIN,STAFF,STUDENT) as (db,u):
@@ -350,7 +422,10 @@ def workspace(root,token):
 def prepare(root,token,aid,sid=None,consent=False):
     with authorized(root,token,STUDENT) as (db,u):
         a = next((x for x in assigned(db,u) if x["id"]==aid),None)
-        if not a or a["session"] or a["day"]!=date.today().isoformat():
+        if not a or a["cancelled"] or a["session"] or a["day"]!=date.today().isoformat():
+            raise PermissionError("This assignment is unavailable today or already started.")
+        if not db.execute("SELECT 1 FROM accounts WHERE email=? AND role=? AND enabled=1",
+                          (a["examiner"], STAFF)).fetchone():
             raise PermissionError("This assignment is unavailable today or already started.")
         p = people(db,u)[0]
         if p["archived"]:
@@ -370,7 +445,7 @@ def prepare(root,token,aid,sid=None,consent=False):
                        (sid,aid,datetime.now(timezone.utc).isoformat(),int(consent)))
         return snapshot
 
-def finish(root,summary):
+def finish(root,summary, *, mirror=None):
     sid = str(summary["session_id"])
     with registry.connection(root) as db:
         if db.execute("""UPDATE runs SET completed=?,seconds=?,observations=?,calibration=?
@@ -379,6 +454,9 @@ def finish(root,summary):
             db.executemany("""INSERT INTO captures(session,reference)
                 SELECT session, ? FROM runs WHERE session=? AND consent=1""",
                 [(ref,sid) for ref in summary.get("evidence_references", [])])
+            if mirror is not None:
+                from database import enqueue
+                enqueue(db, summary, *mirror)
 
 def remaining(start,minutes,now):
     import math
@@ -404,6 +482,10 @@ def reports(root,token):
         reserved = {row[0] for row in db.execute("SELECT session FROM exams")}
     _,links,audit = registry.read(root)
     records,errors = load(root)
+    from database import queued_status
+    for sid, receipt in queued_status(root).items():
+        if sid in records:
+            records[sid].update(receipt)
     source = mysql_sessions(records, reserved) if allowed is None else "Assigned reports"
     rows = []
     for sid,row in records.items():
@@ -411,6 +493,10 @@ def reports(root,token):
             continue
         row.update(links.get(sid,{}))
         row["session_id"] = sid
+        if not row.get("candidate"):
+            row["candidate"] = "Legacy candidate unknown"
+        if not row.get("exam"):
+            row["exam"] = "Legacy examination unknown"
         if consent.get(sid) == 0:
             hide_evidence(row)
         elif sid in consent:

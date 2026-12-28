@@ -27,6 +27,8 @@ flowchart LR
 
 ## Capture and landmarks
 
+Frequent finger changes are context observations. The detector does not use that signal to trigger a photo. Consented workstation capture is reserved for eligible phone, sustained head or gaze, absence, and multiple-face observations. The public and hosted institutional browser workspaces keep no webcam stills.
+
 The local entry point requests camera index 0 through DirectShow at 640×480. The browser requests video at up to 640×480 and 15 FPS, decodes BGR frames with PyAV, and discards older queued frames. Both paths mirror and resize frames to 640×480. MediaPipe runs its face landmarker in video mode with up to two faces, and receives increasing millisecond timestamps. The hand landmarker processes video frames and returns landmarks plus hand bounds used by gesture analysis and the phone search. The display overlay is separate from the frame passed to phone inference.
 
 | Signal | Implementation |

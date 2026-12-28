@@ -53,7 +53,7 @@ class Phase11Tests(unittest.TestCase):
         connection.rollback.assert_not_called()
         connection.close.assert_called_once()
         cursor.close.assert_called_once()
-        candidate_insert, event_insert, update = cursor.execute.call_args_list[-3:]
+        candidate_insert, event_insert, update = cursor.execute.call_args_list[-4:-1]
         self.assertNotIn("O'Example", candidate_insert.args[0])
         self.assertEqual(candidate_insert.args[1][0], "O'Example")
         self.assertEqual(event_insert.args[1], (42, "18:30:00", "Phone Detected", "Object Detection", 2, 75, "YOLO"))
@@ -65,7 +65,7 @@ class Phase11Tests(unittest.TestCase):
         with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture"), \
                 patch("pymysql.connect", return_value=connection):
             result = mirror(self.summary(), "Synthetic", 0, 1)
-        self.assertEqual(result, dict(mysql_status="failed"))
+        self.assertEqual(result, dict(mysql_status="pending"))
         connection.commit.assert_not_called()
         connection.rollback.assert_called_once()
         connection.close.assert_called_once()
@@ -94,6 +94,7 @@ class Phase11Tests(unittest.TestCase):
         db = MagicMock()
         db.__enter__.return_value = db
         db.identity.return_value = "server/schema"
+        db.has_mirror_table.return_value = False
         db.cursor.fetchall.side_effect = [
             [(8, "Remote", datetime(2026, 1, 1, 12), 10), (42, "Mirrored", None, None)],
             [(8, "12:00:03", "Phone Detected", 2.5, 75), (42, "12:00:05", "Other", 1, None)],
@@ -164,7 +165,7 @@ class Phase11Tests(unittest.TestCase):
         connection = MagicMock()
         cursor = connection.cursor.return_value
         cursor.fetchall.return_value = [("exam_sessions", "InnoDB"), ("exam_events", "InnoDB")]
-        cursor.fetchone.side_effect = [("PRI", "auto_increment"), ("server", "schema")]
+        cursor.fetchone.side_effect = [("PRI", "auto_increment"), ("InnoDB",), ("server", "schema"), (None,)]
         cursor.lastrowid = 42
         cursor.execute.return_value = 1
         return connection

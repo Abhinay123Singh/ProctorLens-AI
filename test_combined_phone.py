@@ -20,10 +20,12 @@ def monitor(resources, root, workspace_request):
     import cv2
     import time
     import csv
+    import sqlite3
     from datetime import datetime
     from report_generator import ReportGenerator
     from event_timeline import EventTimeline
-    from database import mirror_once
+    from database import configured, enqueue, requested, retry, target
+    from services.registry import connection
     from monitoring_pipeline import MonitoringPipeline
 
     if workspace_request is not None:
@@ -150,16 +152,27 @@ def monitor(resources, root, workspace_request):
             exam_rows = [r for r in summary["observations"] if r["event_id"].startswith("exam-")]
             phone_rows = [r for r in summary["observations"] if r["event_id"].startswith("phone-")]
             print("Analytics observations including context:", summary["raw_event_count"])
-            summary.update(mirror_once(root,summary,candidate_name,exam_monitor.warning_count,len(phone_rows)))
-            print("MySQL:", {"saved": "Mirror committed", "failed": "Mirror could not be confirmed",
-                             "local": "Local report mode"}[summary["mysql_status"]])
-            try:
-                print("Review reports", analytics.write(summary, root / "reports"))
-            finally:
-                if workspace_request:
-                    portal.finish(root,summary)
+            mirror = (candidate_name, exam_monitor.warning_count, len(phone_rows)) if requested() else None
+            summary.setdefault("candidate", candidate_name)
+            summary["mysql_status"] = "pending" if configured() else "failed" if mirror else "local"
+            if mirror:
+                summary["mysql_target"] = target()
+            print("Review reports", analytics.write(summary, root / "reports"))
+            if workspace_request:
+                portal.finish(root, summary, mirror=mirror)
+            elif mirror:
+                with connection(root) as local:
+                    enqueue(local, summary, *mirror)
         except Exception as error:
             raise RuntimeError("Review report finalization failed") from error
+
+        if mirror:
+            try:
+                outcome = retry(root, summary["session_id"]).get(summary["session_id"], summary["mysql_status"])
+            except (sqlite3.Error, OSError):
+                outcome = "pending"
+            print("MySQL:", {"saved": "Mirror committed", "pending": "Synchronization pending",
+                             "failed": "Synchronization failed; local report saved"}[outcome])
 
         print("\n----- EXAM SUMMARY -----")
 
@@ -237,7 +250,6 @@ def monitor(resources, root, workspace_request):
                 print("Phone report failed:", error)
 
             # Generate automatic unified timeline
-               # Generate automatic unified timeline
             try:
 
                 if exam_report_path and phone_report_path:

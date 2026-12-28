@@ -137,12 +137,20 @@ def load(root, session_id=None):
 
 
 def mysql_sessions(records, reserved_ids=()):
-    from database import Database, configured
+    from database import Database, configured, requested
     if not configured():
-        return "Local reports"
+        return "MySQL configuration incomplete · local reports" if requested() else "Local reports"
+    import os
+    if os.getenv("PL_DB_USER", "").casefold() == "root":
+        return "MySQL requires an application account · local reports"
     try:
         with Database() as db:
             server = db.identity()
+            mappings = {}
+            if db.has_mirror_table():
+                db.cursor.execute("""SELECT legacy_session_id,session_uuid,report
+                    FROM proctorlens_mirror_sessions WHERE legacy_session_id IS NOT NULL""")
+                mappings = {str(sid): (uuid, report) for sid, uuid, report in db.cursor.fetchall()}
             db.cursor.execute("""SELECT session_id,candidate_name,start_time,
                               TIMESTAMPDIFF(MICROSECOND,start_time,end_time)/1000000
                               FROM exam_sessions""")
@@ -155,13 +163,31 @@ def mysql_sessions(records, reserved_ids=()):
             keys = {}
             for sid, name, started, seconds in sessions:
                 sid = str(sid)
+                if sid in mappings:
+                    uuid, payload = mappings[sid]
+                    if uuid in records:
+                        records[uuid].update(mysql_status="saved", mysql_session_id=int(sid), mysql_server=server)
+                        continue
+                    record = json.loads(payload)
+                    if safe_id(uuid) and record.get("session_id") == uuid:
+                        record["timeline"] = [normalize(event, i) for i, event in enumerate(
+                            record.get("timeline") or [], 1)]
+                        record.update(mysql_status="saved", mysql_session_id=int(sid), mysql_server=server)
+                        record.update(evidence_count=0, evidence_references=[])
+                        for event in record["timeline"] + (record.get("observations") or []):
+                            if event.pop("evidence_path", None) or event.get("evidence"):
+                                event["evidence_status"] = "Evidence retained in workstation storage"
+                            event["evidence"] = []
+                        pending[uuid] = record
+                        continue
                 if sid in mirrored:
                     continue
                 key = f"mysql-{sid}" if sid in records or sid in reserved_ids else sid
                 while key in records or key in reserved_ids:
                     key = f"mysql-{key}"
                 keys[sid] = key
-                pending[key] = dict(session_id=key, candidate=name, timeline=[],
+                pending[key] = dict(session_id=key, candidate=name or "Legacy candidate unknown",
+                                    exam="Legacy examination unknown", timeline=[],
                                     started_at=started.isoformat() if started else None,
                                     session_duration_s=numeric(seconds))
             for key, stamp, name, duration, score in db.cursor.fetchall():
@@ -169,8 +195,8 @@ def mysql_sessions(records, reserved_ids=()):
                     rows = pending[keys[str(key)]]["timeline"]
                     rows.append(normalize(dict(event=name,time=str(stamp) if stamp is not None else None,duration=duration,
                                                confidence=float(score)/100 if score is not None else None),len(rows)+1))
-            for record in pending.values():
-                record["raw_event_count"] = len(record["timeline"])
+            for key in keys.values():
+                pending[key]["raw_event_count"] = len(pending[key]["timeline"])
         records.update(pending)
         return "MySQL + local reports"
     except Exception:

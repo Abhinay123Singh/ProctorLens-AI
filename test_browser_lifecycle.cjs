@@ -121,10 +121,12 @@ async function checkCameraStartupFailure(name, message) {
     await click('Stop Examination');
     await until('failed trial can reset', () => enabled('New browser trial'));
     assert.ok(!(await media()).tracks.includes('live'));
-    assert.ok((await media()).peers.every(state => state === 'closed'));
+    assert.equal(await evaluate('window.__plMedia.peers.every(peer => peer.localDescription === null)'), true);
     assert.equal(await enabled('Download JSON report'), false);
     await click('New browser trial');
-    console.log(`PASS: ${name} leaves no report or live camera track and permits a retry`);
+    await until('failed component removed', () => evaluate('!document.querySelector(\'iframe[title*="webrtc"]\')'));
+    await evaluate('window.__plMedia.peers = []');
+    console.log(`PASS: ${name} leaves no report, live camera track or SDP offer and permits a retry`);
 }
 
 async function signIn() {
@@ -195,6 +197,10 @@ async function run() {
     if (!institutional && process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
         await checkCameraStartupFailure('NotAllowedError', 'Test permission denied');
         await checkCameraStartupFailure('NotFoundError', 'Test camera missing');
+        await evaluate('delete window.__plMedia.startupError');
+        const retry = await startTrial();
+        await click('Stop Examination');
+        await verifyShutdown(retry.tracks.length, retry.peers.length);
         return;
     }
     const first = await startTrial();

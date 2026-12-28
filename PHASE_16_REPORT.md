@@ -1,5 +1,48 @@
 # Phase 16 production stabilization
 
+## Final verification record
+
+The workstation investigation found six completed SQLite runs. The existing canonical reports included two saved MySQL receipts, one local-only report, and eleven reports without a sync state. The backfill preview found one eligible report and skipped thirteen. The workstation’s historical MySQL data was left untouched. The exact configuration of the process that produced the December 28 reports is unavailable.
+
+### Root causes and changes
+
+| Area | Finding and correction |
+| --- | --- |
+| Workstation persistence | Successful schema verification proved access to the old tables. SQLite and files complete the workstation workflow independently of MySQL, and a failed or interrupted legacy mirror claim prevented resubmission. The monitor now saves the local report first, queues the mirror payload durably, and records the confirmed receipt separately. One MySQL transaction claims the session UUID, links the numeric legacy row and writes its observations. A lost receipt is safe to retry. |
+| Duplicate assignments | The existing unique key prevented assigning a candidate twice within one schedule. Submitting the same exam in a new schedule bypassed it. A transaction now checks candidate, title, subject, day and duration, requires confirmation for an intentional retake, and returns the original schedule for a repeated submission. Cancellation and rescheduling affect one unstarted assignment. |
+| Dashboard and reports | Empty flash values could render as success. Flash messages now require nonempty text. Legacy metadata is labeled when no linked record provides it. Institutional page-scoped charts are labeled. The report view exposes workstation sync status, and JSON exports carry the application UUID while the internal numeric mapping stays private. UTC timestamps are retained and aware display timestamps use the configured report timezone. |
+| Browser transport | The pushed public branch validates temporary TURN credentials, prefers TLS on port 443 for aiortc and supports retry after permission failure. The institutional branch carries the same recovery and requests fresh three-hour credentials for trials longer than 45 minutes. Assignment admission waits for the first decoded frame. |
+| Evidence | Finger movements are context observations and do not trigger photo capture. The consented workstation still captures eligible phone, sustained orientation, absence and multiple-face observations. Public and institutional browser monitoring stores no photos. |
+| Dependency advisory | Pillow 13.0.0 is the latest available on PyPI at verification. The upstream fix is marked for 13.1.0, whose PyPI version endpoint returned 404. The dependency gate still reports CVE-2026-137940. [Advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) |
+
+### Acceptance checklist
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Workstation MySQL transaction, reconnect and deduplication | PASS | Disposable MySQL 8.4.9 over verified TLS and a dedicated application identity. One UUID, one committed session, two observations, zero orphans after a simulated lost commit receipt and concurrent retries. Rollback-only check left zero synthetic rows. |
+| Existing workstation database upgrade and historical synchronization | BLOCKED | Operator migration and explicit backfill approval are pending. The read-only preview made no changes. |
+| Assignment states, duplicate protection and scoped cancellation | PASS | Automated SQLite tests and synthetic MySQL institutional checks. |
+| Admin, examiner and candidate authorization and persistence | PASS | Automated role, cross-institution, candidate, review, storage interruption and read-only import checks. |
+| Report formats, evidence scope and timestamp conversion | PASS | Automated PDF, XLSX, CSV and JSON generation, review audit, permission and time zone regressions. |
+| CPU inference and camera lifecycle | PASS | Generated frames on the Windows workstation. Reported startup was 7.537 s cold and 0.598 s warm. The first YOLO sample took 1593.74 ms cold and 615.01 ms warm. Local institutional Chrome persisted a report with two observations and 4.38 processed FPS, which a separate examiner session retrieved from MySQL. |
+| Public branch synthetic session and published code | PASS | `feature/cloud-webcam` contains public fixes at `51759497eb7a8286e57e8506f2f67132c9bd8508`. The prior public run passed Linux regressions, Docker and the secret scan. |
+| Updated public Streamlit revision | PASS | A fresh signed-out browser read `51759497eb7a8286e57e8506f2f67132c9bd8508` on the live app. |
+| Hosted generated-camera connection | FAIL | Chrome mounted the camera control but the trial produced no annotated frames or completed report during the probe. The browser probe observed no configured TURN relay. Authenticated allocation remains unverified. |
+| Hosted physical webcam | BLOCKED | Physical-camera acceptance requires an authorized device and a second network. |
+| Dependency vulnerability gate | FAIL | Pillow CVE-2026-137940 remains open. |
+| Restricted institutional hosted deployment | BLOCKED | A persistent private TLS MySQL destination, restricted Streamlit workspace and authorized operator settings are required. Version 1 to version 2 migration and repeat execution preserved the fixture data in a separate disposable MySQL schema. |
+
+Verification commands included `python -B -m pytest -q -p no:cacheprovider --tb=short`, `python -B -m pip check`, `python -B -m cloud.smoke`, `python verify_mysql.py --rollback-check phase16_mirror_test`, `python verify_mysql.py --sync-check phase16_mirror_test`, and `python verify_mysql.py --audit` against the disposable schema. The institutional workflow ran `python -B -m institution.verify`, `node test_browser_lifecycle.cjs`, and `python -B -m institution.verify --browser-result` with disposable TLS schemas and generated input. The workstation suite passed 153 tests and 4 subtests. Pytest follows the repository’s exclusions for interactive camera scripts and legacy files.
+
+### Release and recovery
+
+- [Workstation migration, retry, backfill and SQL verification](docs/database.md#install-and-recover) documents the additive UUID table and least-privilege grants. If rolling back, keep backups and leave the older mirror writer disabled until queued UUIDs have been reconciled.
+- [Institutional schema migration and rollback](docs/database-operations.md) documents the version 2 migration. Take an encrypted backup before migration. Restore the prior schema into a separate restricted destination before rolling back an institutional application and database together.
+- [Streamlit deployment and physical acceptance](docs/deployment.md) preserves [the public URL](https://proctorlens-ai.streamlit.app/) and lists owner-only actions. Save the Cloudflare TURN key pair in Streamlit, remove the explicit ICE override, reboot, and compare the full source SHA. Run a physical webcam trial on Chrome, Edge, a signed-out or private window, and a second network. On a restrictive network inspect the selected ICE candidate types and verify that preview frames arrive. Keep the institutional app restricted.
+- Code changes cover the workstation mirror and verifier, shared portal and report UI, browser transport, institutional schema and verifier, test suites, CI fixtures and deployment documentation. Private reports, MySQL data files, evidence and credentials remain outside Git.
+
+## Earlier Phase 16 verification
+
 ## Findings and fixes
 
 | Area | Root cause or finding | Phase 16 change |

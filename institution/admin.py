@@ -46,6 +46,10 @@ def import_legacy(store, root):
             markers = ",".join("?" for _ in columns.split(","))
             for row in source.execute(f"SELECT {columns} FROM {table}"):
                 db.execute(f"INSERT INTO {table}({columns}) VALUES({markers})", tuple(row))
+        if source.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                             AND name='assignment_cancellations'""").fetchone():
+            for row in source.execute("SELECT assignment,cancelled_at FROM assignment_cancellations"):
+                db.execute("INSERT INTO assignment_cancellations(assignment,cancelled_at) VALUES(?,?)", tuple(row))
         verified = set()
         for row in source.execute("""SELECT r.session,e.snapshot FROM runs r JOIN exams e USING(session)
                                       WHERE r.completed IS NOT NULL"""):

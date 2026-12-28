@@ -15,6 +15,13 @@ from services import access, data_service, demo_service, evidence_service, regis
 
 APP = str(Path(__file__).with_name("dashboard.py"))
 
+def test_blank_flash_does_not_render_success():
+    from dashboard_ui import accounts
+
+    with patch.object(accounts.st, "session_state", {"flash": None}), patch.object(accounts.st, "success") as display:
+        accounts.show_flash()
+        display.assert_not_called()
+
 
 def dashboard_mode(*, local=False):
     """Keep dashboard AppTest runs off the standalone browser-camera entry path."""

@@ -77,6 +77,7 @@ def json_view(record):
     fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at",
               "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
               "pause_s", "frame_gaps", "average_webcam_fps", "average_phone_latency_ms",
+              "mysql_status",
               "automatic_evidence_consent", "evidence_count", "monitoring_pauses", "notice")
     event_fields = ("id", "event_id", "event_ids", "event", "family", "time", "start_s", "end_s",
                     "duration", "confidence", "priority", "explanation", "frequency", "evidence_status",

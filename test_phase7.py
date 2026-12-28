@@ -277,6 +277,7 @@ class EvidenceTests(unittest.TestCase):
         db.__enter__.return_value = db
         db.create_session.return_value = 17
         db.identity.return_value = "synthetic/mysql"
+        db.cursor.fetchone.return_value = (None,)
         hands = MagicMock()
         hands.detect_hands.side_effect = lambda image, stamp: (image, [])
         vision = MagicMock()

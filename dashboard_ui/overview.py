@@ -39,8 +39,10 @@ def chart(index, title, values, kind="bar", unit=""):
         st.plotly_chart(fig,key=title,width="stretch",config={"displayModeBar":False})
 
 
-def render(records,profiles,demo):
+def render(records,profiles,demo, *, paginated=False):
     intro("","Overview","Session activity, observations and monitoring quality.")
+    if paginated:
+        st.caption("Session counts, filters and charts reflect the selected report page.")
     exams = sorted({str(r["exam"]) for r in records if r.get("exam")})
     if exams:
         chosen = st.multiselect("Filter activity by exam",exams)

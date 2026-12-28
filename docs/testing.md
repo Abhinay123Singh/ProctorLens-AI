@@ -14,6 +14,8 @@ Pytest excludes the listed manual scripts and legacy backup copies. Real OpenCV 
 
 ## Institutional cloud verification
 
+For workstation mirror integration, point `PL_DB_*` to a disposable MySQL schema ending in `_test`. Install the additive UUID table and run `python verify_mysql.py --rollback-check examguard_test` and `python verify_mysql.py --sync-check examguard_test`. The second command commits synthetic data and verifies retry after outage, a lost commit receipt, and concurrent synchronization. [Workstation database setup](database.md#install-and-recover)
+
 The default suite covers the disabled entry point, TLS enforcement, safe errors, database rollback, invitation-only account creation, and camera negotiation. The CI institutional job starts a disposable MySQL 8.4 instance with a short-lived CA, two independently scoped schemas and synthetic accounts. It runs `python -m institution.verify`, starts the institutional app, runs `node test_browser_lifecycle.cjs` with `PL_TEST_BROWSER_FIXTURE`, and reopens the saved report with `python -m institution.verify --browser-result`. The browser uses generated camera input.
 
 Run this integration only against disposable schemas. The shell entry point `.github/scripts/verify-institution.sh` requires Docker, OpenSSL, Chrome, Node 22 or newer, the pinned Python dependencies, and `RUNNER_TEMP` pointing to private temporary storage. It verifies credentials, roles, examiner scope, candidate isolation, conflicting starts, storage interruption, idempotent finalization, review persistence, cancellation and offline import. Real-device calibration, camera permission and hosted network performance still require an authorized acceptance trial.

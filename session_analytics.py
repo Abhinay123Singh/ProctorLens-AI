@@ -148,9 +148,13 @@ class SessionAnalytics:
         if evidence is not None:
             for row in records:
                 row.update(evidence.files.get(row["event_id"], {}))
-                row["evidence_status"] = evidence.failures.get(row["event_id"],
-                    "Captured" if row.get("evidence") else "No capture recorded" if evidence.enabled
-                    else "Capture disabled")
+                if row.get("evidence"):
+                    status = "Captured"
+                elif row["event_id"].startswith("context-"):
+                    status = "Context only · no automatic photo"
+                else:
+                    status = "No capture recorded" if evidence.enabled else "Capture disabled"
+                row["evidence_status"] = evidence.failures.get(row["event_id"], status)
         completed = getattr(phone, "completed", 0)
         total = number(getattr(phone, "total_latency_ms", None))
         latency = total / completed if completed and total is not None else None

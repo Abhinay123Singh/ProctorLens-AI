@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import sqlite3
 import time
+from uuid import uuid4
 import streamlit as st
 from services import portal as api, monitor
 from services.institution_db import InstitutionStore
@@ -11,6 +12,11 @@ from . import navigation
 def success(message):
     st.session_state.flash = message
     st.rerun()
+
+def show_flash():
+    message = st.session_state.pop("flash", None)
+    if isinstance(message, str) and message.strip():
+        st.success(message)
 
 def registration(token=None, *, root=None):
     root = ROOT if root is None else root
@@ -44,8 +50,7 @@ def access():
     brand()
     try:
         api.migrate(ROOT)
-        if "flash" in st.session_state:
-            st.success(st.session_state.pop("flash"))
+        show_flash()
         login,register = st.tabs(["Sign in","Register as candidate"])
         with login:
             sign_in(ROOT)
@@ -112,18 +117,37 @@ def settings(token,u,users, *, root=None):
                     api.manage(root, token, "reset", target["email"], password=temporary)
                     success("Password reset. Deliver it privately to the account owner.")
 
+    if not isinstance(root, InstitutionStore):
+        from collections import Counter
+        from database import configured, queued_status, retry
+
+        st.subheader("Workstation MySQL mirror")
+        statuses = Counter(item["mysql_status"] for item in queued_status(root).values())
+        st.caption(f'{statuses["saved"]} synchronized · {statuses["pending"]} pending · {statuses["failed"]} failed')
+        if st.button("Retry saved reports", disabled=not configured() or not (statuses["pending"] or statuses["failed"])):
+            with api.authorized(root, token, api.ADMIN):
+                pass
+            results = Counter(retry(root).values())
+            st.info(f'{results["saved"]} synchronized · {results["pending"]} pending · {results["failed"]} failed this attempt')
+
+
+def assignment_status(row, today):
+    if row["completed"]:
+        return "Completed"
+    if row["cancelled"]:
+        return "Cancelled"
+    if row["session"]:
+        if "deadline" not in row or (row["deadline"] or 0) > time.time():
+            return "In Progress"
+        return "Interrupted"
+    return "Expired" if row["day"] < today else "Scheduled"
+
+
 def history(rows):
     if rows:
-        def state(row):
-            if row["completed"]:
-                return "Completed"
-            if row.get("cancelled"):
-                return "Cancelled"
-            if row["session"]:
-                return "In progress" if (row.get("deadline") or 0) > time.time() else "Interrupted"
-            return "Scheduled"
-        st.dataframe([{"Exam":a["exam"],"Date":a["day"],"Session":a["session"] or "Scheduled",
-                       **({"Status":state(a)} if "cancelled" in a else {}),
+        today = (datetime.now(timezone.utc).date() if "deadline" in rows[0] else date.today()).isoformat()
+        st.dataframe([{"Exam":a["exam"],"Date":a["day"],"Session":a["session"] or "—",
+                       "Status":assignment_status(a, today),
                        "Planned (min)":a["minutes"],
                        "Total elapsed (s)":str(round(a["seconds"],1)) if a["seconds"] is not None else "—",
                        "Observations":str(a["observations"]) if a["completed"] else "—",
@@ -187,7 +211,9 @@ def candidates(token,people,rows,users, *, root=None):
 def exams(token,u,people,rows,users, *, root=None):
     root = ROOT if root is None else root
     cloud = isinstance(root, InstitutionStore)
-    from services.institution_trials import MAX_MINUTES, cancel
+    from services.institution_trials import MAX_MINUTES
+    today = datetime.now(timezone.utc).date() if cloud else date.today()
+    maximum = MAX_MINUTES if cloud else 720
     st.subheader("Schedule an examination")
     staff = [a["email"] for a in users if a["enabled"] and a["role"]==api.STAFF] if u["role"]==api.ADMIN else [u["email"]]
     if not staff:
@@ -195,29 +221,50 @@ def exams(token,u,people,rows,users, *, root=None):
     available = {a["cid"] for a in users if a["enabled"]}
     names = {p["candidate_id"]:p["candidate"] for p in people if not p["archived"]
              and (not users or p["candidate_id"] in available)}
-    with st.form("exam"):
+    if "schedule_request" not in st.session_state:
+        st.session_state.schedule_request = uuid4().hex
+    request_id = st.session_state.schedule_request
+    with st.form("exam_" + request_id):
         title = st.text_input("Exam name")
         subject = st.text_input("Subject")
         day = st.date_input("Exam date (UTC)" if cloud else "Exam date",
-                            min_value=datetime.now(timezone.utc).date() if cloud else date.today())
-        minutes = st.number_input("Planned minutes",1,MAX_MINUTES if cloud else 720,60)
+                            min_value=today)
+        minutes = st.number_input("Planned minutes",1,maximum,60)
         examiner = st.selectbox("Examiner",staff)
         instructions = st.text_input("Instructions",max_chars=2000)
         ids = st.multiselect("Candidates",list(names),format_func=lambda k:k+" · "+names[k])
+        retake = st.checkbox("Confirm an intentional retake if an identical assignment already exists.")
         if st.form_submit_button("Schedule examination",type="primary"):
-            api.schedule(root,token,title,subject,day,minutes,examiner,instructions,ids)
+            api.schedule(root,token,title,subject,day,minutes,examiner,instructions,ids,
+                         retake=retake, request_id=request_id)
+            del st.session_state.schedule_request
             success("Examination assigned.")
     st.subheader("Assignments")
-    st.dataframe([{k.title():str(v) if v is not None else "—" for k,v in r.items()
-                   if k in ("cid","exam","subject","examiner","day","minutes","session")} for r in rows],
-                 hide_index=True)
-    if cloud:
-        active = {row["exam_id"]: f'{row["day"]} · {row["exam"]}' for row in rows if not row["cancelled"]}
-        with st.form("cancel_exam"):
-            exam = st.selectbox("Examination to cancel", list(active), format_func=active.get, index=None)
-            if st.form_submit_button("Cancel examination", disabled=exam is None):
-                cancel(root, token, exam)
-                success("Examination cancelled.")
+    if not rows:
+        st.info("You have no assigned examinations." if u["role"] == api.STAFF else "No assignments have been scheduled.")
+        return
+    st.dataframe([{"Candidate ID": row["cid"], "Exam": row["exam"], "Subject": row["subject"],
+                   "Examiner": row["examiner"], "Date": row["day"], "Minutes": row["minutes"],
+                   "Status": assignment_status(row, today.isoformat()), "Session": row["session"] or "—"}
+                  for row in rows], hide_index=True)
+    eligible = {row["id"]: row for row in rows if not row["cancelled"] and not row["session"]}
+    selected = st.selectbox("Assignment to manage", list(eligible), index=None,
+                            format_func=lambda key: f'{eligible[key]["day"]} · {eligible[key]["exam"]} '
+                                                    f'· {eligible[key]["cid"]} · #{key}')
+    if selected is None:
+        return
+    confirm = st.checkbox("Cancel this candidate’s selected assignment", key=f"cancel_{selected}")
+    if st.button("Cancel assignment", disabled=not confirm):
+        api.cancel_assignment(root, token, selected)
+        success("Assignment cancelled.")
+    with st.form(f"reschedule_{selected}"):
+        existing = eligible[selected]
+        new_day = st.date_input("New examination date", max(today, date.fromisoformat(existing["day"])),
+                                min_value=today)
+        new_minutes = st.number_input("New planned minutes", 1, maximum, existing["minutes"])
+        if st.form_submit_button("Reschedule assignment"):
+            api.reschedule_assignment(root, token, selected, new_day, new_minutes)
+            success("Assignment schedule saved.")
 
 @st.fragment(run_every=2)
 def watch(token,aid):
@@ -247,12 +294,15 @@ def student(token,person,rows):
     if "monitor_process" in st.session_state:
         watch(token,st.session_state.aid)
         return
-    upcoming = [a for a in rows if not a["session"]]
+    upcoming = [a for a in rows if not a["session"] and not a["cancelled"] and a["day"] >= date.today().isoformat()]
     if not upcoming:
+        st.info("No examinations are available to start.")
         return
     a = st.selectbox("Assignment",upcoming,format_func=lambda a:f'{a["day"]} · {a["exam"]} · {a["subject"]} · {a["minutes"]} min')
     st.text(a["instructions"])
     st.info("Close other camera apps. In the camera window, press C once and look at the center for ten seconds with your eyes open. The exam timer pauses during calibration. To end early, press Q, release it, wait one second, then press Q again within five seconds.")
+    st.caption("Optional photos cover eligible phone, orientation, absence and multiple-face observations. "
+               "Finger movements are recorded as context without automatic photos.")
     with st.form(f'start_{a["id"]}'):
         ready = st.checkbox("I have read the instructions and am ready for webcam monitoring.")
         consent = st.radio("Save optional webcam evidence locally until manually removed?",

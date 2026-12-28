@@ -55,8 +55,7 @@ def login(store):
                  "Only authorized institutional roles can access the corresponding records. All AI observations require human review.")
     with st.container(width=510, border=True):
         st.subheader("Sign in")
-        if "flash" in st.session_state:
-            st.success(st.session_state.pop("flash"))
+        accounts.show_flash()
         if store is None:
             st.info("Institutional sign-in is unavailable. Contact your administrator for access.")
         else:
@@ -69,12 +68,13 @@ def candidate(store, token, person, rows):
     st.header("My examinations")
     st.text(f'{person["candidate"]} · {person["candidate_id"]}')
     accounts.history(rows)
-    available = [row for row in rows if not row["cancelled"] and not row["session"]]
+    today = datetime.now(timezone.utc).date().isoformat()
+    available = [row for row in rows if not row["cancelled"] and not row["session"] and row["day"] >= today]
     if not available:
         st.info("No examinations are available to start.")
         return
     exam = st.selectbox("Assignment", available,
-                        format_func=lambda row: f'{row["day"]} UTC · {row["exam"]} · {row["minutes"]} min')
+                        format_func=lambda row: f'{row["day"]} UTC · {row["exam"]} · {row["subject"]} · {row["minutes"]} min')
     st.text(exam["instructions"])
     st.info("Choose your camera in the video controls. When the preview appears, select Calibrate and look "
             "steadily at the center with your eyes open for ten seconds. The countdown pauses during calibration.")
@@ -86,7 +86,7 @@ def candidate(store, token, person, rows):
                  exam["day"] != datetime.now(timezone.utc).date().isoformat()):
         try:
             run = institution_trials.BrowserRun(store, token, exam["id"], consent=consent)
-            config = browser_monitor.rtc_configuration(cloud=True)
+            config = browser_monitor.rtc_configuration(cloud=True, long_running=run.minutes > 45)
             with st.spinner("Preparing monitoring models…"):
                 processor = ExamVideoProcessor(ROOT, consent=consent, cloud=True, institutional=run)
         except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
@@ -129,7 +129,7 @@ def staff(store, token, user, people, rows, users):
                 sessions.downloads(selected, False, institutional=True)
         else:
             st.caption(f"{total} sessions with reports · {len({row['exam_id'] for row in rows})} scheduled examinations")
-            overview.render(records, people, False)
+            overview.render(records, people, False, paginated=pages > 1)
 
 
 def main():
@@ -158,8 +158,7 @@ def main():
         return
     user, people, rows, users = institution_db.read_with_retry(portal.workspace, store, token)
     accounts.profile(user, token, root=store)
-    if "flash" in st.session_state:
-        st.success(st.session_state.pop("flash"))
+    accounts.show_flash()
     if user["role"] == portal.STUDENT:
         if not people or people[0]["archived"]:
             raise PermissionError("Candidate profile is unavailable.")

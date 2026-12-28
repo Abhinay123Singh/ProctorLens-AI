@@ -10,6 +10,7 @@ from .theme import ROOT, brand
 
 
 logger = logging.getLogger(__name__)
+CLOUDFLARE_TLS_RELAY = "turns:turn.cloudflare.com:443?transport=tcp"
 
 
 def enabled():
@@ -26,24 +27,22 @@ def setting(name):
         return None
 
 
-def ice_urls(servers):
-    for server in servers:
-        urls = server["urls"]
-        yield from [urls] if isinstance(urls, str) else urls
+def ice_urls(server):
+    urls = server["urls"]
+    return [urls] if isinstance(urls, str) else urls
 
 
 def has_turn(servers):
-    return any(url.startswith(("turn:", "turns:")) for url in ice_urls(servers))
+    return any(url.startswith(("turn:", "turns:")) for server in servers for url in ice_urls(server))
 
 
 def validate_ice_servers(servers):
     if not isinstance(servers, list):
         raise ValueError
     for server in servers:
-        if not isinstance(server, dict) or set(server) - {"urls", "username", "credential"}:
+        if not isinstance(server, dict) or "urls" not in server or set(server) - {"urls", "username", "credential"}:
             raise ValueError
-        urls = server.get("urls")
-        urls = [urls] if isinstance(urls, str) else urls
+        urls = ice_urls(server)
         if not isinstance(urls, list) or not urls or any(
                 not isinstance(url, str) or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
                 or not url.split(":", 1)[1] or any(c.isspace() for c in url) or "@" in url for url in urls):
@@ -55,7 +54,22 @@ def validate_ice_servers(servers):
                 raise ValueError
 
 
-def rtc_configuration(*, cloud=False):
+def extended_cloudflare_credentials(key, token):
+    from urllib.parse import quote
+    import requests
+
+    # Institutional exams can run 120 minutes plus admission and calibration.
+    response = requests.post(
+        f"https://rtc.live.cloudflare.com/v1/turn/keys/{quote(key, safe='')}/credentials/generate-ice-servers",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"ttl": 3 * 3600}, timeout=10, allow_redirects=False,
+    )
+    if response.status_code not in (200, 201):
+        raise ValueError
+    return response.json()["iceServers"]
+
+
+def rtc_configuration(*, cloud=False, long_running=False):
     # This configuration is sent to the browser. Use only short-lived TURN credentials.
     raw = setting("PL_WEBRTC_ICE_SERVERS")
     if raw is not None and (not isinstance(raw, str) or raw.strip()):
@@ -69,7 +83,7 @@ def rtc_configuration(*, cloud=False):
 
     key = setting("CLOUDFLARE_TURN_KEY_ID")
     token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
-    if not key and not token:
+    if key is None and token is None:
         return {"iceServers": [{"urls": "stun:stun.l.google.com:19302"}] if cloud else []}
     if not all(isinstance(value, str) and value.strip() for value in (key, token)):
         raise ValueError("Configure both Cloudflare TURN secrets.")
@@ -78,14 +92,21 @@ def rtc_configuration(*, cloud=False):
     # The provider helper caches credentials for less than their lifetime.
     from streamlit_webrtc import get_cloudflare_ice_servers
 
+    provider = extended_cloudflare_credentials if long_running else get_cloudflare_ice_servers
     try:
-        servers = get_cloudflare_ice_servers(key.strip(), token.strip())
+        servers = provider(key.strip(), token.strip())
         validate_ice_servers(servers)
         if not has_turn(servers):
             raise ValueError
     except Exception as error:
         logger.warning("Cloudflare TURN credential setup failed (%s)", type(error).__name__)
         raise ValueError("The camera relay is unavailable. Retry or contact the deployment operator.") from None
+    # aiortc uses the first supported TURN URL. The browser retains alternatives.
+    servers = sorted(servers, key=lambda server: CLOUDFLARE_TLS_RELAY not in ice_urls(server))
+    if CLOUDFLARE_TLS_RELAY in ice_urls(servers[0]):
+        urls = sorted(ice_urls(servers[0]), key=lambda url: url != CLOUDFLARE_TLS_RELAY)
+        servers[0] = dict(servers[0], urls=urls)
+    logger.info("Cloudflare TURN credentials ready for browser trial")
     return {"iceServers": servers}
 
 
@@ -106,8 +127,6 @@ class BrowserTransport:
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
-        elif self.stop_sent_at is not None and self.idle_since is None:
-            self.idle_since = time.monotonic()
 
     def on_change(self, processor):
         if self.context is None:
@@ -123,28 +142,39 @@ class BrowserTransport:
         if self.stop_sent_at is None:
             self.stop_sent_at = time.monotonic()
 
+    def idle_without_tracks(self):
+        context = self.context
+        return (context is not None and not context.state.playing and not context.state.signalling
+                and context.input_video_track is None and context.output_video_track is None)
+
+    def can_reset_setup(self, status, now=None):
+        now = time.monotonic() if now is None else now
+        return (status["ended"] and not status["started"] and not self.seen_active
+                and self.stop_sent_at is not None and now - self.stop_sent_at >= 1.5
+                and self.idle_without_tracks())
+
     def shutdown_confirmed(self, status, now=None):
         now = time.monotonic() if now is None else now
-        context = self.context
         # The frontend reports idle at STOPPING, before its delayed peer close.
         # Keep the component mounted through the stop handshake and settling time.
         self.confirmed = bool(
             status["ended"] and self.stop_sent_at is not None and self.idle_since is not None
             and now - max(self.stop_sent_at, self.idle_since) >= 1.5
-            and context is not None and not context.state.playing and not context.state.signalling
-            and context.input_video_track is None and context.output_video_track is None
+            and self.idle_without_tracks()
             and (not status["started"] or status["media_ended"])
         )
         return self.confirmed
 
 
-def completion(status, transport, *, institutional=False):
+def completion(status, transport, *, institutional=False, can_reset_setup=False):
     if status["ended"]:
         st.subheader("Examination completed" if status["started"] else "Examination did not start")
     else:
         st.subheader("Ending examination")
     if transport.confirmed:
         st.success("Camera stopped · WebRTC session closed")
+    elif can_reset_setup:
+        st.info("Check browser camera permissions and device availability before starting a new trial.")
     elif transport.stop_sent_at is not None and time.monotonic() - transport.stop_sent_at > 8:
         st.warning("Camera shutdown is unconfirmed. If the camera indicator remains on, "
                    "close this browser tab after downloading the report.")
@@ -257,9 +287,12 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
         # including component events, so timer reruns cannot interrupt an offer.
         with st.container():
             if status["stopping"]:
-                completion(status, transport, institutional=institutional)
+                can_reset_setup = transport.can_reset_setup(status)
+                completion(status, transport, institutional=institutional, can_reset_setup=can_reset_setup)
                 retry_report(status)
-                st.button(reset_label, disabled=True)
+                if st.button(reset_label, disabled=not can_reset_setup):
+                    reset()
+                    st.rerun()
             else:
                 timer, calibrate, stop = st.columns([1, 1, 1])
                 remaining = status["remaining"]
@@ -275,7 +308,10 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
                 if stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
                 if not status["started"]:
-                    st.info("Select Start camera in the video area and allow camera access when prompted.")
+                    if transport.context and transport.context.state.signalling:
+                        st.info("Connecting camera. The examination starts after the first valid frame.")
+                    else:
+                        st.info("Select Start camera in the video area and allow camera access when prompted.")
                     if remote and not has_turn(config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")

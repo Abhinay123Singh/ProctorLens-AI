@@ -28,6 +28,7 @@ chmod 644 "$tls/server.key"  # Only this disposable key is mounted for the conta
 export MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
 export MYSQL_USER=pl_alpha MYSQL_DATABASE=pl_alpha MYSQL_PASSWORD="$(openssl rand -hex 24)"
 export PL_TEST_SECOND_SCHEMA=pl_beta PL_TEST_SECOND_USER=pl_beta PL_TEST_SECOND_PASSWORD="$(openssl rand -hex 24)"
+mirror_password="$(openssl rand -hex 24)"
 db_container=$(docker run -d -p 127.0.0.1::3306 \
     -e MYSQL_ROOT_PASSWORD -e MYSQL_USER -e MYSQL_DATABASE -e MYSQL_PASSWORD \
     -v "$tls/ca.pem:/tls/ca.pem:ro" -v "$tls/server.pem:/tls/server.pem:ro" \
@@ -52,7 +53,28 @@ docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$db_container" mysql -u root
 CREATE DATABASE pl_beta CHARACTER SET utf8mb4;
 CREATE USER 'pl_beta'@'%' IDENTIFIED BY '$PL_TEST_SECOND_PASSWORD' REQUIRE SSL;
 GRANT ALL PRIVILEGES ON pl_beta.* TO 'pl_beta'@'%';
+CREATE DATABASE pl_mirror_test CHARACTER SET utf8mb4;
+USE pl_mirror_test;
+CREATE TABLE exam_sessions(session_id INT PRIMARY KEY AUTO_INCREMENT, candidate_name VARCHAR(160),
+    start_time DATETIME(6), end_time DATETIME(6), total_warnings INT, phone_observations INT,
+    review_required BOOLEAN) ENGINE=InnoDB;
+CREATE TABLE exam_events(id INT PRIMARY KEY AUTO_INCREMENT, session_id INT NOT NULL, event_time TIME,
+    event_name VARCHAR(160), category VARCHAR(80), duration DOUBLE, confidence DOUBLE, source VARCHAR(80),
+    FOREIGN KEY(session_id) REFERENCES exam_sessions(session_id)) ENGINE=InnoDB;
+CREATE USER 'pl_mirror'@'%' IDENTIFIED BY '$mirror_password' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE ON pl_mirror_test.exam_sessions TO 'pl_mirror'@'%';
+GRANT SELECT, INSERT ON pl_mirror_test.exam_events TO 'pl_mirror'@'%';
 SQL
+python -c 'from database import MIRROR_DDL; print(MIRROR_DDL + ";")' |
+    docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$db_container" mysql -u root pl_mirror_test
+printf "GRANT SELECT, INSERT, UPDATE ON pl_mirror_test.proctorlens_mirror_sessions TO 'pl_mirror'@'%%';\n" |
+    docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$db_container" mysql -u root
+PL_DB_HOST=localhost PL_DB_PORT="$PL_INSTITUTION_DB_PORT" PL_DB_SSL_CA="$tls/ca.pem" \
+    PL_DB_NAME=pl_mirror_test PL_DB_USER=pl_mirror PL_DB_PASSWORD="$mirror_password" \
+    python -B verify_mysql.py --rollback-check pl_mirror_test
+PL_DB_HOST=localhost PL_DB_PORT="$PL_INSTITUTION_DB_PORT" PL_DB_SSL_CA="$tls/ca.pem" \
+    PL_DB_NAME=pl_mirror_test PL_DB_USER=pl_mirror PL_DB_PASSWORD="$mirror_password" \
+    python -B verify_mysql.py --sync-check pl_mirror_test
 
 export PL_INSTITUTION_ENABLED=1 PL_INSTITUTION_VERIFY=disposable-schemas PL_INSTITUTION_DB_HOST=localhost
 export PL_INSTITUTION_DB_PORT PL_INSTITUTION_DB_CA_FILE="$tls/ca.pem"

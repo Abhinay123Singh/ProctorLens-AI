@@ -143,7 +143,7 @@ def main():
     denied(lambda: portal.workspace(store, other_token))
     portal.schedule(store, staff_token, "Cancellation test", "Testing", today, 1, examiner, "Fixture", [cid])
     cancelled = next(row for row in portal.workspace(store, user_token)[2] if row["exam"] == "Cancellation test")
-    exams.cancel(store, staff_token, cancelled["exam_id"])
+    portal.cancel_assignment(store, staff_token, cancelled["id"])
     denied(lambda: exams.BrowserRun(store, user_token, cancelled["id"], consent=True))
 
     institution_db.migrate(beta)

@@ -22,12 +22,14 @@ def utc_now():
 
 def eligible(db, user, assignment):
     row = db.execute("""SELECT a.cid,s.exam,s.subject,s.minutes,s.day,s.cancelled,c.profile,
-            r.archived,x.session,e.enabled AS examiner_enabled
+            r.archived,x.session,e.enabled AS examiner_enabled,cancel.assignment AS cancelled_assignment
         FROM assignments a JOIN schedule s ON s.id=a.exam_id JOIN roster r ON r.cid=a.cid
         JOIN candidates c ON c.id=a.cid JOIN accounts e ON e.email=s.examiner
+        LEFT JOIN assignment_cancellations cancel ON cancel.assignment=a.id
         LEFT JOIN runs x ON x.assignment=a.id WHERE a.id=? AND a.cid=?""",
         (assignment, user["cid"])).fetchone()
-    if (not row or row["cancelled"] or row["archived"] or row["session"] or not row["examiner_enabled"]
+    if (not row or row["cancelled"] or row["cancelled_assignment"] is not None or
+            row["archived"] or row["session"] or not row["examiner_enabled"]
             or row["day"] != portal.exam_date(db).isoformat() or not 1 <= row["minutes"] <= MAX_MINUTES):
         raise PermissionError("This assignment is unavailable today or already started.")
     if db.execute("""SELECT 1 FROM runs x JOIN assignments a ON a.id=x.assignment
@@ -114,16 +116,6 @@ class BrowserRun:
             except StorageUnavailable:
                 if delay == 2:
                     raise
-
-
-def cancel(store, token, exam):
-    with portal.authorized(store, token, portal.ADMIN, portal.STAFF) as (db, user):
-        changed = db.execute("""UPDATE schedule SET cancelled=1
-            WHERE id=? AND cancelled=0 AND (? OR examiner=?)""",
-            (exam, user["role"] == portal.ADMIN, user["email"])).rowcount
-        if not changed:
-            raise PermissionError("This examination is unavailable.")
-        portal.audit(db, user["email"], "examination_cancelled", exam)
 
 
 def assign_roster(store, token, cid, examiner):
