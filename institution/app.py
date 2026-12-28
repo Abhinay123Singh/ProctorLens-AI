@@ -33,6 +33,7 @@ def framing():
     revision = source_revision(ROOT, setting("PL_SOURCE_REVISION"))
     with st.sidebar, st.container(key="project_links"):
         st.link_button("Live AI Webcam Monitoring", WEBCAM_URL, type="primary", icon=":material/videocam:", width="stretch")
+        st.caption("Separate live webcam trial with its own downloadable report.")
         st.link_button("GitHub · Source code", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY,
                        icon=":material/code:", width="stretch")
         st.caption(f"Source revision {revision}" if revision else "Source revision unavailable")

@@ -100,4 +100,4 @@ def portfolio(open_workspace, current_role, webcam_url, repository):
     st.write("Python and Streamlit for the dashboard · OpenCV, MediaPipe and YOLO for computer vision · "
              "WebRTC for live video · SQLite and MySQL for workspace storage")
     st.caption("Institutional sign-in is unavailable in this demo. Fictional changes stay in your browser session. "
-               "Monitoring observations require human review.")
+               "The separate live webcam trial generates its own downloadable report. Monitoring observations require human review.")
