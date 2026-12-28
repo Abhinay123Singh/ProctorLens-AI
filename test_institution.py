@@ -18,8 +18,15 @@ def test_entry_is_locked_without_explicit_mode():
     with patch.dict("os.environ", PL_INSTITUTION_ENABLED="0"):
         app = AppTest.from_file(str(app_file), default_timeout=30).run()
     assert not app.exception
+    assert not app.dataframe
+    assert "institution_demo" not in app.session_state
     assert not any(button.label == "Sign in" for button in app.button)
-    assert any("Institutional sign-in is unavailable" in element.value for element in app.info)
+    assert {"Get Started", "Explore Admin", "Explore Examiner", "Explore Candidate"} <= {
+        button.label for button in app.button}
+    assert any("Institutional sign-in is unavailable" in element.value for element in app.caption)
+    links = {item.proto.url for item in app.get("link_button")}
+    assert "https://proctorlens-ai.streamlit.app/" in links
+    assert "https://github.com/Abhinay123Singh/ProctorLens-AI" in links
 
 
 @pytest.mark.parametrize("disabled_option", ["server.enableCORS", "server.enableXsrfProtection"])
@@ -42,10 +49,11 @@ def test_host_override_blocks_real_institution_but_allows_fictional_workflow(dis
             assert not app.exception and not app.error
 
         def role(label):
-            next(widget for widget in app.radio if widget.label == "Demo role").set_value(label).run()
+            next(widget for widget in app.selectbox if widget.label == "Demo role").set_value(label).run()
             assert not app.exception and not app.error
 
         assert not app.exception and not app.error
+        click("Explore Admin")
         assert any("Registered candidates" in item.value for item in app.get("html"))
         click("Candidates")
         click("Add Candidate")
@@ -53,20 +61,27 @@ def test_host_override_blocks_real_institution_but_allows_fictional_workflow(dis
             next(widget for widget in app.text_input if widget.label == label).set_value(value)
         click("Create candidate")
         assert any("Taylor Sample" in str(table.value) for table in app.dataframe)
-        role("Examiner")
+        click("Home")
+        click("Get Started")
+        assert any("Taylor Sample" in str(table.value) for table in app.dataframe)
+        click("Back to Home")
+        click("Explore Examiner")
         assert not any(button.label == "Settings" for button in app.button)
         click("Examination")
         for label, value in {"Exam name": "Algebra check", "Subject": "Mathematics", "Instructions": "Solve a sample problem."}.items():
             next(widget for widget in app.text_input if widget.label == label).set_value(value)
         next(widget for widget in app.multiselect if widget.label == "Candidates").set_value(["DEMO-01"])
         click("Schedule examination")
-        role("Candidate")
+        click("Home")
+        click("Explore Candidate")
         assert any("Algebra check" in str(table.value) for table in app.dataframe)
         assignment = next(widget for widget in app.selectbox if widget.label == "Assignment")
         assert assignment.value["exam"] == "Algebra check"
         assert not any(button.label == "Reports" for button in app.button)
         next(widget for widget in app.checkbox if widget.label.startswith("I am ready")).set_value(True).run()
         click("Start simulated examination")
+        click("Back to Home")
+        click("Get Started")
         click("Finish simulated examination")
         role("Examiner")
         click("Session history")
@@ -77,12 +92,19 @@ def test_host_override_blocks_real_institution_but_allows_fictional_workflow(dis
         click("Record review")
         click("Reports")
         assert app.get("iframe")
+        click("Back to Home")
+        click("Explore Examiner")
+        assert app.get("iframe")
         role("Candidate")
         next(widget for widget in app.selectbox if widget.label == "Demo account").set_value("casey@example.test").run()
         assert not app.dataframe
         assert any("No examinations" in item.value for item in app.info)
+        click("Home")
+        click("Get Started")
+        assert next(widget for widget in app.selectbox if widget.label == "Demo account").value == "casey@example.test"
 
         fresh = AppTest.from_file(str(app_file), default_timeout=30).run()
+        next(button for button in fresh.button if button.label == "Get Started").click().run()
         next(button for button in fresh.button if button.label == "Candidates").click().run()
         assert not fresh.exception and not fresh.error
         assert not any("Taylor Sample" in str(table.value) for table in fresh.dataframe)

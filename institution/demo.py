@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from dashboard_ui import accounts
+from dashboard_ui import accounts, landing
 from dashboard_ui.theme import brand
 from services import institution_trials, portal, registry
 from session_analytics import SessionAnalytics
@@ -16,6 +16,8 @@ from session_analytics import SessionAnalytics
 ADMIN = "admin@example.test"
 EXAMINER = "examiner@example.test"
 CANDIDATE = "riley@example.test"
+ROLES = {"Admin": portal.ADMIN, "Examiner": portal.STAFF, "Candidate": portal.STUDENT}
+PREFERRED = {"Admin": ADMIN, "Examiner": EXAMINER, "Candidate": CANDIDATE}
 
 
 @contextmanager
@@ -77,25 +79,51 @@ def reset_view():
         st.session_state.pop(key, None)
 
 
-def render(staff, candidate):
+def show_home():
+    st.session_state.institution_demo_home = True
+
+
+def open_workspace(role):
+    if st.session_state.get("institution_demo_role") != role:
+        reset_view()
+    st.session_state.institution_demo_role = role
+    st.session_state.institution_demo_home = False
+
+
+def remember_account(role_label, widget_key):
+    st.session_state.institution_demo_accounts[role_label] = st.session_state[widget_key]
+    reset_view()
+
+
+def render(staff, candidate, webcam_url, repository):
+    current_role = st.session_state.get("institution_demo_role", "Admin")
+    if st.session_state.get("institution_demo_home", True):
+        landing.portfolio(open_workspace, current_role, webcam_url, repository)
+        return
     if "institution_demo" not in st.session_state:
         st.session_state.institution_demo = seed()
     store = st.session_state.institution_demo
     st.session_state.setdefault("page", "Overview")
-    with st.sidebar:
-        role_label = st.radio("Demo role", ("Admin", "Examiner", "Candidate"), horizontal=True,
-                              on_change=reset_view)
-        role = {"Admin": portal.ADMIN, "Examiner": portal.STAFF, "Candidate": portal.STUDENT}[role_label]
+    accounts_by_role = st.session_state.setdefault("institution_demo_accounts", {})
+    st.button("Back to Home", icon=":material/arrow_back:", on_click=show_home)
+    with st.sidebar, st.container(key="demo_controls"):
+        st.button("Home", icon=":material/home:", on_click=show_home, width="stretch")
+        st.html('<div class="eyebrow">Demo workspace</div>')
+        role_label = st.selectbox("Demo role", tuple(ROLES), key="demo_role_menu",
+                                  index=tuple(ROLES).index(current_role),
+                                  on_change=lambda: open_workspace(st.session_state.demo_role_menu))
+        role = ROLES[role_label]
         with registry.connection(store) as db:
             identities = [row["email"] for row in db.execute(
                 "SELECT email FROM accounts WHERE role=? AND enabled=1 ORDER BY email", (role,))]
         if not identities:
             st.info("No active fictional accounts for this role.")
             return
-        preferred = {"Admin": ADMIN, "Examiner": EXAMINER, "Candidate": CANDIDATE}[role_label]
-        email = st.selectbox("Demo account", identities, key=f"demo_account_{role_label}",
+        preferred = accounts_by_role.get(role_label, PREFERRED[role_label])
+        account_key = f"demo_account_{role_label}"
+        email = st.selectbox("Demo account", identities, key=account_key,
                              index=identities.index(preferred) if preferred in identities else 0,
-                             on_change=reset_view)
+                             on_change=remember_account, args=(role_label, account_key))
         with st.expander("My profile"):
             st.text(email)
             st.text(f"{role} · Fictional account")

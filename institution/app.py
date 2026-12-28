@@ -23,6 +23,7 @@ from services import institution_db, institution_trials, portal, registry
 
 logger = logging.getLogger(__name__)
 setting = browser_monitor.setting
+WEBCAM_URL = "https://proctorlens-ai.streamlit.app/"
 
 
 def framing():
@@ -30,9 +31,10 @@ def framing():
                        page_icon=str(ROOT / "assets" / "logo.svg"), layout="wide")
     style()
     revision = source_revision(ROOT, setting("PL_SOURCE_REVISION"))
-    with st.sidebar:
-        st.link_button("Open live AI webcam monitoring", "https://proctorlens-ai.streamlit.app/", type="primary")
-        st.link_button("Source code · GNU AGPL-3.0", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY)
+    with st.sidebar, st.container(key="project_links"):
+        st.link_button("Live AI Webcam Monitoring", WEBCAM_URL, type="primary", icon=":material/videocam:", width="stretch")
+        st.link_button("GitHub · Source code", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY,
+                       icon=":material/code:", width="stretch")
         st.caption(f"Source revision {revision}" if revision else "Source revision unavailable")
     if not revision and (setting("PL_REQUIRE_EXACT_SOURCE") == "1" or
                          release_requires_revision(st.context.headers.get("Host", ""))):
@@ -166,7 +168,7 @@ def main():
             logger.warning("Institutional admission blocked by server settings (CORS=%s, XSRF=%s)", cors, xsrf)
         from institution.demo import render
 
-        render(staff, candidate)
+        render(staff, candidate, WEBCAM_URL, REPOSITORY)
         return
     run_institution()
 

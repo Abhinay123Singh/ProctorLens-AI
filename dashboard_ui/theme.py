@@ -37,6 +37,11 @@ def style():
     [data-testid=stSidebar] .brand{margin-bottom:22px}
     [data-testid=stSidebar] [data-testid=stVerticalBlock]{gap:.32rem}
     [data-testid=stSidebar] .eyebrow{margin:18px 0 7px 10px}
+    [data-testid=stSidebar] .st-key-project_links,[data-testid=stSidebar] .st-key-demo_controls{
+        border-bottom:1px solid var(--pl-edge);padding-bottom:.8rem;margin-bottom:.7rem
+    }
+    [data-testid=stSidebar] .st-key-project_links a{font-size:.9rem;white-space:normal}
+    [data-testid=stSidebar] .st-key-demo_controls .eyebrow{margin:8px 0 0}
     .brand{display:flex;align-items:center;font-size:21px;font-weight:750;letter-spacing:-.75px;color:var(--pl-ink);white-space:nowrap}
     .brand img{margin-right:10px}.brand span{margin-left:5px;color:var(--pl-teal)}
     .eyebrow{font:700 11px/1.6 'Segoe UI',sans-serif;letter-spacing:1.6px;text-transform:uppercase;color:var(--pl-teal)}

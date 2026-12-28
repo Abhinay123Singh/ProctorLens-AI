@@ -60,3 +60,44 @@ def render(local):
         st.write("Optional evidence stays on the local workstation. Observations guide a human review and cannot establish misconduct on their own.")
     st.divider()
     st.caption("ProctorLens AI   ·   Intelligent Vision. Smarter Proctoring.   /   Local-first examination review")
+
+
+def portfolio(open_workspace, current_role, webcam_url, repository):
+    with st.container(key="hero"):
+        text, visual = st.columns([1, 1], gap="large", vertical_alignment="center")
+        with text:
+            brand()
+            st.html('<h1 class="hero">Exam monitoring.<br><span>Human review.</span></h1>')
+            st.html('<p class="lead">ProctorLens AI turns exam observations into timelines that examiners can '
+                    'review in context. Explore scheduling, monitoring and reporting with fictional records.</p>')
+            with st.container(horizontal=True):
+                st.button("Get Started", type="primary", icon=":material/arrow_forward:",
+                          on_click=open_workspace, args=(current_role,))
+                st.link_button("Live AI Webcam Monitoring", webcam_url, icon=":material/videocam:")
+                st.link_button("GitHub", repository, icon=":material/code:")
+        with visual:
+            st.html(f'<img style="width:100%;display:block" alt="Exam monitoring and an observation timeline" '
+                    f'src="{asset("review.svg")}">')
+
+    st.header("Choose a role")
+    roles = (
+        ("Admin", "manage_accounts", "Manage fictional candidates and staff, schedule examinations and view workspace analytics."),
+        ("Examiner", "fact_check", "Schedule assignments, review observations and download reports."),
+        ("Candidate", "assignment", "Open an assigned exam, try simulated calibration and complete a session."),
+    )
+    for column, (role, icon, description) in zip(st.columns(3, gap="medium"), roles):
+        with column.container(border=True, height="stretch"):
+            st.subheader(role)
+            st.write(description)
+            st.button(f"Explore {role}", icon=f":material/{icon}:", width="stretch",
+                      on_click=open_workspace, args=(role,))
+
+    st.header("AI monitoring features")
+    cards([("eye", "Personal calibration", "Estimate face presence, head orientation and gaze from facial landmarks."),
+           ("shield", "Object and hand observations", "Use YOLO for phone detections and hand landmarks for movement context."),
+           ("review", "Timelines and reports", "Group observations by time, record examiner decisions and export reports.")], True)
+    st.header("Technology stack")
+    st.write("Python and Streamlit for the dashboard · OpenCV, MediaPipe and YOLO for computer vision · "
+             "WebRTC for live video · SQLite and MySQL for workspace storage")
+    st.caption("Institutional sign-in is unavailable in this demo. Fictional changes stay in your browser session. "
+               "Monitoring observations require human review.")
