@@ -37,9 +37,6 @@ def framing():
                          release_requires_revision(st.context.headers.get("Host", ""))):
         st.error("The exact corresponding source revision is required for this deployment.")
         st.stop()
-    if not all(st.get_option(option) for option in ("server.enableCORS", "server.enableXsrfProtection")):
-        st.error("This deployment requires CORS and XSRF protection.")
-        st.stop()
     if st.context.is_embedded:
         st.error("Open the institutional workspace directly in a browser tab.")
         st.stop()
@@ -134,9 +131,20 @@ def staff(store, token, user, people, rows, users):
 
 def main():
     framing()
-    if setting("PL_INSTITUTION_ENABLED") != "1":
-        login(None)
+    enabled = setting("PL_INSTITUTION_ENABLED") == "1"
+    cors = st.get_option("server.enableCORS") is True
+    xsrf = st.get_option("server.enableXsrfProtection") is True
+    if not (enabled and cors and xsrf):
+        if enabled:
+            logger.warning("Institutional admission blocked by server settings (CORS=%s, XSRF=%s)", cors, xsrf)
+        from institution.demo import render
+
+        render()
         return
+    run_institution()
+
+
+def institutional_workspace():
     try:
         store = institution_db.InstitutionStore.from_settings(setting)
     except (TypeError, ValueError):
@@ -167,9 +175,9 @@ def main():
         staff(store, token, user, people, rows, users)
 
 
-if __name__ == "__main__":
+def run_institution():
     try:
-        main()
+        institutional_workspace()
     except PermissionError:
         if active := st.session_state.get("institution_browser"):
             active[0].request_stop("Institutional authorization ended", interrupted=True)
@@ -188,3 +196,7 @@ if __name__ == "__main__":
             st.rerun()
     except ValueError as error:
         st.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

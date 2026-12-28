@@ -228,7 +228,8 @@ Phase 17 passed **166 tests and 4 subtests** on the Windows development checkout
 | Browser webcam trial | Phase 14A accepts browser video via WebRTC in an explicitly enabled synthetic workspace. See [Phase 14A](docs/phase14a.md). |
 | Community Cloud synthetic browser trial | Phase 14B adds `cloud/app.py`, Linux CPU dependencies, pinned upstream model provisioning and TURN configuration. See [cloud deployment readiness](docs/phase14b.md) for setup, verification and remaining deployment requirements. |
 | Hugging Face Docker fallback | Non-root Linux Python 3.12 image for the same synthetic entry point, with a health check on port 7860. See the [deployment runbook](docs/deployment.md). |
-| Restricted institutional browser workspace | Separate `institution/app.py` entry point with TLS MySQL, console administrator bootstrap, browser monitoring and role-scoped reports. Use Community Cloud with restricted sharing or `Dockerfile.institution` on a private host. [Deployment and migration](docs/deployment.md#restricted-institutional-deployment) |
+| Dashboard role walkthrough | The Community Cloud dashboard uses fictional data and session-only state for Admin, Examiner and Candidate workflows. [Dashboard demo](https://proctorlens-ai-dashboard.streamlit.app/) |
+| Restricted institutional browser workspace | Separate `institution/app.py` entry point with TLS MySQL, console administrator bootstrap, browser monitoring and role-scoped reports. Use `Dockerfile.institution` on a private host that enables CORS and XSRF protection. [Deployment and migration](docs/deployment.md#restricted-institutional-deployment) |
 
 On 2026-12-28 the configured demo URL and its health endpoint redirected anonymous requests to Streamlit sign-in. The deployment owner can confirm sharing, the entry point, and the running source revision. See the [deployment runbook](docs/deployment.md) and the [Phase 16 release report](PHASE_16_REPORT.md).
 

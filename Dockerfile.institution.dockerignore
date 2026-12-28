@@ -11,6 +11,7 @@
 !institution/__init__.py
 !institution/admin.py
 !institution/app.py
+!institution/demo.py
 !institution/requirements.txt
 !dashboard_ui/
 !dashboard_ui/*.py

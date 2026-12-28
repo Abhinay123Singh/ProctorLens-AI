@@ -22,6 +22,31 @@ def test_entry_is_locked_without_explicit_mode():
     assert any("sign-in is unavailable" in element.value for element in app.info)
 
 
+@pytest.mark.parametrize("disabled_option", ["server.enableCORS", "server.enableXsrfProtection"])
+def test_host_override_blocks_real_institution_but_allows_fictional_workflow(disabled_option):
+    import streamlit as st
+
+    original = st.get_option
+    app_file = Path(__file__).with_name("institution") / "app.py"
+    with patch.dict("os.environ", PL_INSTITUTION_ENABLED="1"), \
+            patch("streamlit.get_option", side_effect=lambda key: False if key == disabled_option else original(key)), \
+            patch.object(institution_db.InstitutionStore, "from_settings", side_effect=AssertionError("Real database")):
+        app = AppTest.from_file(str(app_file), default_timeout=30)
+        app.session_state["token"] = "stale-institutional-ticket"
+        app.run()
+        assert not app.exception and not app.text_input
+        next(button for button in app.button if button.label == "Add sample candidate").click().run()
+        app.radio[0].set_value("Examiner").run()
+        next(button for button in app.button if button.label == "Assign to Riley Sample").click().run()
+        app.radio[0].set_value("Candidate").run()
+        next(button for button in app.button if button.label == "Start simulated examination").click().run()
+        next(button for button in app.button if button.label == "Finish simulated examination").click().run()
+        app.radio[0].set_value("Examiner").run()
+        next(button for button in app.button if button.label == "Mark simulated result as reviewed").click().run()
+        assert not app.exception
+        assert any("Riley Sample · Reviewed" in item.value for item in app.markdown)
+
+
 def test_configuration_never_falls_back_to_the_local_database():
     with pytest.raises(ValueError, match="required"):
         institution_db.InstitutionStore.from_settings({"PL_DB_USER": "legacy-user"}.get)
