@@ -7,23 +7,30 @@ Use `cloud/app.py` for public deployments. The institutional dashboard is a sepa
 1. Publish the reviewed `feature/cloud-webcam` revision to the GitHub repository. Keep the stable branch and release separate.
 2. Sign in as the Community Cloud app owner. Confirm the repository is `Abhinay123Singh/ProctorLens-AI`, branch is `feature/cloud-webcam`, and entry point is `cloud/app.py`. Select Python **3.12** for a new deployment. If changing an existing Python version requires a new instance, follow the platform's migration instructions and retain the current deployment until the replacement is verified.
 3. Confirm that the build uses the requirements next to the entry point and the root `packages.txt`. The Debian list includes the EGL and GLES dependencies required by MediaPipe's CPU Tasks library. The app uses the platform's assigned listener and keeps CORS and XSRF protection enabled.
-4. In the existing app’s **App settings → Secrets**, preserve the working Metered TURN configuration. If the app uses `PL_WEBRTC_ICE_SERVERS`, keep the current JSON list, endpoints and scoped credentials. If it already uses Metered's server-side credential lookup, keep these settings instead.
-
-   ```toml
-   PL_TURN_PROVIDER = "metered"
-   METERED_TURN_DOMAIN = "<existing app>.metered.live"
-   METERED_TURN_CREDENTIAL_API_KEY = "<existing scoped lookup key>"
-   ```
-
-   Use an explicit ICE list or server-side lookup, as configured on the existing app. Leave `PL_SOURCE_REVISION` unset for a normal Git checkout. For an archive without Git metadata, use the exact published commit represented by the archive. If the app is already configured for Cloudflare, preserve that configuration and its current credentials. No additional provider is required.
+4. Verify sharing in the owner workspace and save the Turnix settings below. For a Git checkout, leave PL_SOURCE_REVISION unset. For an archive, set it to the full SHA represented by the archive.
 5. Confirm **Sharing** is set to **This app is public and searchable**. Community Cloud redeploys when the branch is pushed. Use **Manage app → menu → Reboot app** if the instance still shows the prior revision after redeployment or has stale secrets. In a new tab, verify the full SHA in **Corresponding source revision** matches the published commit and the source link targets that SHA. Check **Manage app** logs if build or startup fails. [Streamlit app management](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
 6. Open the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health` from a signed-out browser as well. If they redirect to Streamlit sign-in, recheck app access from the owner’s workspace. Run a browser trial to verify the media path.
 
-### Camera relay verification
+### Turnix settings for live webcam apps
 
-The app resolves and validates ICE servers when the user consents and starts a trial. Both peers use that trial’s configuration. The server uses the first supported TURN endpoint, preserving the existing Metered endpoint order. If the camera light turns on but WebRTC times out, start a new trial and select **Try alternate TCP/TLS camera relay**. The server prefers another configured endpoint using the same credential, favoring port 443 and TLS. The camera UI indicates whether TURN is configured. Logs report signalling state, playing state and track presence without printing ICE addresses or credentials.
+In **My apps → ⋮ → Settings → Secrets** for the [live webcam app](https://proctorlens-ai.streamlit.app/), add these top-level entries before any TOML tables.
 
-To check an authorized relay independently, use the operator’s server-side credential generation test and the relay-only browser test in the Cloudflare guide. Verify that issuance succeeds, a relay candidate is gathered, and a live app trial on a restrictive network selects a relay candidate pair and receives frames. Open `chrome://webrtc-internals` or `edge://webrtc-internals` before the trial and inspect the selected pair’s local and remote candidate types. Keep only the candidate types and outcome in the test record. [Cloudflare relay-only check](https://developers.cloudflare.com/realtime/turn/generate-credentials/#check-that-turn-works)
+```toml
+PL_TURN_PROVIDER = "turnix"
+TURNIX_API_TOKEN = "PASTE_YOUR_REAL_API_TOKEN_HERE"
+```
+
+Replace the placeholder in Streamlit and save. Remove the exhausted Metered `PL_WEBRTC_ICE_SERVERS` block and any unused `METERED_TURN_DOMAIN` and `METERED_TURN_CREDENTIAL_API_KEY` entries from this app. Selecting Turnix takes priority over a leftover static override. Static configurations remain supported when no provider is selected or when `PL_TURN_PROVIDER = "explicit"` is set, and a Turnix error stays on the selected provider.
+
+The [fictional dashboard](https://proctorlens-ai-dashboard.streamlit.app/) uses `feature/fullstack-cloud-deployment` with `institution/app.py` and `PL_INSTITUTION_ENABLED = "0"` or unset. Its webcam links open the separate live trial and it needs no Turnix token. Set the same two configuration keys on a **restricted institutional host** only if it uses Turnix for assigned live exams. Use a separate project token there and retain the existing MySQL, TLS, authentication and institutional controls. Preserve unrelated settings such as model sampling and timezone.
+
+The server requests 3,600-second credentials and validates the returned expiry and ICE entries. It keeps a lease in the current Streamlit session and sends the returned ICE servers and short-lived relay login to the peer. The browser negotiates normally using direct, STUN or TURN candidates. aiortc uses the first compatible TURN route for its side of the connection. The configured relay may carry both the input frames and the annotated return video. Established allocations can continue past credential expiry. A controlled retry closes the prior peer and requests fresh credentials, favoring the alternate TCP/TLS route when available. [Turnix quickstart](https://turnix.io/docs/getting-started/quickstart) · [Credentials and expiry](https://turnix.io/docs/concepts/credentials)
+
+The Turnix free plan currently includes 10 GB per monthly billing period across the organization's projects, with trial regions. When the included relay traffic runs out, new credential requests return HTTP 429. Direct media paths do not consume the relay allowance. Check Billing and Stats in Turnix for current usage. [Turnix free plan](https://turnix.io/) · [Usage limits](https://turnix.io/docs/concepts/usage-limits)
+
+Optional integer settings are `PL_WEBRTC_WIDTH` (320–640), `PL_WEBRTC_HEIGHT` (240–480) and `PL_WEBRTC_FPS` (10–15). Defaults are 640×480 at 12 FPS ideal and 15 FPS maximum, with one input video track, one annotated output track and audio disabled. The pinned Streamlit WebRTC component has no supported per-session bitrate setting, so the browser and aiortc use adaptive encoding. Keep the defaults for detection acceptance. A lower-resolution or lower-FPS trial should be evaluated on the same consented scenarios before changing deployment defaults.
+
+If the camera preview is blank, allow access in browser site settings and check that another app is not using the camera. If negotiation or the first frame stalls, use **Retry camera connection** when it appears, then **Start camera** after the replacement route is prepared. A new trial also offers **Try alternate TCP/TLS camera relay**. **Check TURN relay from server** checks allocation from the application host without sending video. To verify actual media, run the hosted trial below and inspect selected ICE candidate types in `chrome://webrtc-internals` or `edge://webrtc-internals`. Keep candidate types, protocol, timing and outcome in the test record.
 
 See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies), [app deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), and [secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
 

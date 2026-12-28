@@ -320,6 +320,42 @@ class CloudConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No alternate TCP/TLS TURN route"):
             browser_monitor.alternate_relay_configuration({"iceServers": [dict(servers[0], urls="turn:relay.example.test:80")]})
 
+    def test_server_turn_diagnostic_reports_allocation_without_credentials(self):
+        from types import SimpleNamespace
+        from aioice import stun
+        from dashboard_ui.relay_diagnostics import check_relay
+
+        config = {"iceServers": [{"urls": "turns:relay.example.test:443?transport=tcp",
+                                  "username": "private-user", "credential": "private-password"}]}
+
+        async def allocate(protocol_factory, **kwargs):
+            self.assertEqual(kwargs["username"], "private-user")
+            self.assertEqual(kwargs["transport"], "tcp")
+            self.assertTrue(kwargs["ssl"])
+            protocol = protocol_factory()
+            transport = SimpleNamespace(close=lambda: protocol.connection_lost(None))
+            return transport, protocol
+
+        with patch("aioice.turn.create_turn_endpoint", side_effect=allocate):
+            success, message = check_relay(config)
+        self.assertTrue(success)
+        self.assertIn("TLS port 443", message)
+        self.assertIn("succeeded and was released", message)
+        self.assertNotIn("private", message)
+        self.assertNotIn("relay.example.test", message)
+
+        response = stun.Message(stun.Method.ALLOCATE, stun.Class.ERROR,
+                                attributes={"ERROR-CODE": (401, "private-password")})
+        with patch("aioice.turn.create_turn_endpoint", side_effect=stun.TransactionFailed(response)):
+            success, message = check_relay(config)
+        self.assertFalse(success)
+        self.assertIn("error 401", message)
+        self.assertNotIn("private", message)
+        with patch("aioice.turn.create_turn_endpoint", side_effect=TimeoutError):
+            success, message = check_relay(config)
+        self.assertFalse(success)
+        self.assertIn("timed out", message)
+
     def test_cloud_start_provisioning_failure_is_safe_and_can_retry(self):
         from streamlit.testing.v1 import AppTest
         from dashboard_ui.theme import ROOT

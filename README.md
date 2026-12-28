@@ -186,6 +186,19 @@ python -m pip check
 
 See the [Phase 12 release checks](docs/phase12.md) and [benchmark methodology](docs/testing.md). Automated camera and MySQL coverage uses simulated hardware and driver responses. A separate manual workstation run recorded **13.96 webcam FPS**, **99.30 ms mean phone inference latency**, and **zero recorded frame interruptions**. These are measurements from one run. Labeled model-accuracy results and an authenticated live MySQL recheck remain unverified.
 
+### Turnix webcam deployment
+
+The [live webcam app](https://proctorlens-ai.streamlit.app/) runs `cloud/app.py` from `feature/cloud-webcam`. The [fictional dashboard](https://proctorlens-ai-dashboard.streamlit.app/) links to the webcam app and needs no TURN token.
+
+```toml
+PL_TURN_PROVIDER = "turnix"
+TURNIX_API_TOKEN = "PASTE_YOUR_REAL_API_TOKEN_HERE"
+```
+
+Save these two entries as top-level Streamlit Secrets on the live webcam app. Remove the exhausted Metered ICE override from that app. Streamlit sends only temporary ICE credentials to the browser. Direct and relayed WebRTC carry one camera track to the CPU monitoring pipeline and return one annotated track. The default capture is 640×480 at 12 FPS ideal, capped at 15 FPS, with audio disabled. Turnix advertises 10 GB of relay traffic per monthly billing period for the free plan and refuses new credentials when the allowance is exhausted. [Turnix free plan](https://turnix.io/) · [Deployment, verification and troubleshooting](docs/deployment.md#turnix-settings-for-live-webcam-apps)
+
+Phase 18 passed 156 Python tests and 21 subtests on this branch. Generated-camera first-frame recovery passed in Chrome and Edge with mocked Turnix issuance. In four-second loopback samples on this branch, 640×480 delivered 11.7 annotated FPS and 218 kbps outbound and 401 kbps inbound video payload. At 480×360 with a 10 FPS target, the sample delivered 9.2 annotated FPS and used 177 kbps outbound and 390 kbps inbound. These samples measure local media performance. Detection accuracy under reduced capture settings and hosted physical-camera acceptance still require consented live tests.
+
 ## Screenshots
 
 ![ProctorLens AI landing page with illustrated examination review](docs/phase8/home.png)

@@ -63,6 +63,18 @@ jobs:
             tail -60 "$RUNNER_TEMP/demo-browser.log"
             exit 1
           fi
+      - name: Exercise first-frame recovery with mocked Turnix
+        run: |
+          export PL_CHROME_PATH="$(command -v google-chrome)" PL_TEST_BROWSER_URL=http://127.0.0.1:8503
+          python -B test_turnix.py --server.port=8503 > "$RUNNER_TEMP/turnix-browser.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 \
+            "$PL_TEST_BROWSER_URL/_stcore/health" | grep -x ok
+          if ! PL_BROWSER_TEST_TURNIX_RETRY=1 node test_browser_lifecycle.cjs; then
+            tail -60 "$RUNNER_TEMP/turnix-browser.log"
+            exit 1
+          fi
       - name: Audit installed Python dependencies
         run: |
           python -m venv "$RUNNER_TEMP/audit"

@@ -81,6 +81,7 @@ class ExamVideoProcessor:
         self.media_ended = Event()
         self.reconnect = reconnect
         self.connection_lost_at = None
+        self.camera_retry_until = None
         self.wake = Event()
         self.stop_request = None
         self.calibration_requested = False
@@ -166,7 +167,7 @@ class ExamVideoProcessor:
     def _deadline_reason(self, now):
         lost = self.connection_lost_at
         if not self.started:
-            if now - self.created >= FIRST_FRAME_TIMEOUT_SECONDS:
+            if now >= self._camera_deadline():
                 return ("Camera disconnected before the first frame" if lost is not None
                         else "Camera permission or connection timed out")
             return None
@@ -175,10 +176,17 @@ class ExamVideoProcessor:
             self.pipeline.interrupt_calibration(now)
         if self.pipeline.remaining(now) == 0:
             return "Time limit reached"
-        timeout = RECONNECT_TIMEOUT_SECONDS if lost is not None else FRAME_TIMEOUT_SECONDS
-        if gap >= timeout:
+        if now >= self._camera_deadline():
             return "Browser camera disconnected" if lost is not None else "Camera frame unavailable"
         return None
+
+    def _camera_deadline(self):
+        if self.last_frame is None:
+            deadline = self.created + FIRST_FRAME_TIMEOUT_SECONDS
+        else:
+            timeout = RECONNECT_TIMEOUT_SECONDS if self.connection_lost_at is not None else FRAME_TIMEOUT_SECONDS
+            deadline = self.last_frame + timeout
+        return max(deadline, self.camera_retry_until or 0)
 
     def request_stop(self, reason="Ended by user", *, interrupted=False):
         """Signal shutdown immediately without waiting for model inference."""
@@ -229,6 +237,16 @@ class ExamVideoProcessor:
                 logger.info("Browser camera disconnected. Waiting for frames within the existing deadline.")
         self.wake.set()
 
+    def allow_camera_retry(self):
+        """Allow one bounded peer replacement without restarting models or the examination."""
+        with self.control_lock:
+            now = time.monotonic()
+            if (self.stopping.is_set() or self.camera_retry_until is not None or now >= self._camera_deadline()
+                    or self.started and not self.reconnect):
+                return False
+            self.camera_retry_until = now + RECONNECT_TIMEOUT_SECONDS + 5
+        return True
+
     def request_calibration(self):
         """Queue a UI request; the next frame owns the calibration boundary."""
         with self.control_lock:
@@ -278,10 +296,7 @@ class ExamVideoProcessor:
             now = time.monotonic()
             stalled = last_frame is not None and now - last_frame >= FRAME_GAP_SECONDS
             reconnecting = self.connection_lost_at is not None
-            deadline = self.created + FIRST_FRAME_TIMEOUT_SECONDS
-            if last_frame is not None:
-                timeout = RECONNECT_TIMEOUT_SECONDS if reconnecting else FRAME_TIMEOUT_SECONDS
-                deadline = last_frame + timeout
+            deadline = self._camera_deadline()
             return dict(self._published, stopping=self.stopping.is_set(),
                         media_ended=self.media_ended.is_set(),
                         calibration_pending=self.calibration_requested,

@@ -1,4 +1,4 @@
-"""Opt-in synthetic browser-camera workspace. No institutional account access."""
+"""Browser camera setup and controls for synthetic and institutional exams."""
 import json
 import logging
 import os
@@ -8,10 +8,13 @@ import time
 import streamlit as st
 
 from .theme import ROOT, brand
+from .turnix import CredentialCache
 
 
 logger = logging.getLogger(__name__)
 CLOUDFLARE_TLS_RELAY = "turns:turn.cloudflare.com:443?transport=tcp"
+TURNIX_CACHE_KEY = "turnix_credential_cache"
+PEER_CLOSE_GRACE_SECONDS = 1.5
 
 
 def enabled():
@@ -84,13 +87,28 @@ def validate_ice_servers(servers):
         urls = ice_urls(server)
         if not isinstance(urls, list) or not urls or any(
                 not isinstance(url, str) or not url.startswith(("stun:", "stuns:", "turn:", "turns:"))
-                or not url.split(":", 1)[1] or any(char.isspace() for char in url) or "@" in url for url in urls):
+                or not url.split(":", 1)[1] or any(c.isspace() for c in url) or "@" in url for url in urls):
             raise ValueError
         for field in ("username", "credential"):
             if field in server and not isinstance(server[field], str):
                 raise ValueError
             if has_turn([server]) and not server.get(field, "").strip():
                 raise ValueError
+
+
+def extended_cloudflare_credentials(key, token):
+    from urllib.parse import quote
+    import requests
+
+    # Institutional exams can run 120 minutes plus admission and calibration.
+    response = requests.post(
+        f"https://rtc.live.cloudflare.com/v1/turn/keys/{quote(key, safe='')}/credentials/generate-ice-servers",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"ttl": 3 * 3600}, timeout=10, allow_redirects=False,
+    )
+    if response.status_code not in (200, 201):
+        raise ValueError
+    return response.json()["iceServers"]
 
 
 def metered_credentials(domain, key):
@@ -108,16 +126,26 @@ def metered_credentials(domain, key):
     return servers
 
 
-def rtc_configuration(*, cloud=False):
+def turnix_cache():
+    if TURNIX_CACHE_KEY not in st.session_state:
+        st.session_state[TURNIX_CACHE_KEY] = CredentialCache()
+    return st.session_state[TURNIX_CACHE_KEY]
+
+
+def rtc_configuration(*, cloud=False, long_running=False):
     # This configuration is sent to the browser. Use only short-lived TURN credentials.
+    provider = setting("PL_TURN_PROVIDER")
+    if provider == "turnix":
+        lease = turnix_cache().get(setting("TURNIX_API_TOKEN"))
+        return {"iceServers": lease.servers}
+
     raw = setting("PL_WEBRTC_ICE_SERVERS")
     key = setting("CLOUDFLARE_TURN_KEY_ID")
     token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
     metered_domain = setting("METERED_TURN_DOMAIN")
     metered_key = setting("METERED_TURN_CREDENTIAL_API_KEY")
-    provider = setting("PL_TURN_PROVIDER")
     if provider not in (None, "", "explicit", "metered", "cloudflare"):
-        raise ValueError("PL_TURN_PROVIDER must be explicit, metered or cloudflare.")
+        raise ValueError("PL_TURN_PROVIDER must be turnix, explicit, metered or cloudflare.")
     has_override = raw is not None and (not isinstance(raw, str) or bool(raw.strip()))
     if has_override and provider in ("metered", "cloudflare"):
         raise ValueError("Remove PL_WEBRTC_ICE_SERVERS to use the selected TURN provider.")
@@ -158,19 +186,20 @@ def rtc_configuration(*, cloud=False):
     if not all(isinstance(value, str) and value.strip() for value in (key, token)):
         raise ValueError("Configure both Cloudflare TURN secrets.")
 
+    # Resolve once for this trial so both peers use the same current credentials.
+    # The provider helper caches credentials for less than their lifetime.
     from streamlit_webrtc import get_cloudflare_ice_servers
 
+    provider = extended_cloudflare_credentials if long_running else get_cloudflare_ice_servers
     try:
-        servers = get_cloudflare_ice_servers(key.strip(), token.strip())
+        servers = provider(key.strip(), token.strip())
         validate_ice_servers(servers)
         if not has_turn(servers):
             raise ValueError
     except Exception as error:
         logger.warning("Cloudflare TURN credential setup failed (%s)", type(error).__name__)
         raise ValueError("The camera relay is unavailable. Retry or contact the deployment operator.") from None
-
-    # aiortc uses the first supported TURN URL. Prefer TLS on 443 for the
-    # hosted peer and keep the full set of alternatives for the browser.
+    # aiortc uses the first supported TURN URL. The browser retains alternatives.
     servers = sorted(servers, key=lambda server: CLOUDFLARE_TLS_RELAY not in ice_urls(server))
     if CLOUDFLARE_TLS_RELAY in ice_urls(servers[0]):
         urls = sorted(ice_urls(servers[0]), key=lambda url: url != CLOUDFLARE_TLS_RELAY)
@@ -179,12 +208,37 @@ def rtc_configuration(*, cloud=False):
     return {"iceServers": servers}
 
 
+def camera_constraints():
+    bounds = {"WIDTH": (320, 640), "HEIGHT": (240, 480), "FPS": (10, 15)}
+    result = {}
+    for name, (minimum, maximum) in bounds.items():
+        raw = setting(f"PL_WEBRTC_{name}")
+        try:
+            value = maximum if raw is None else int(raw)
+            if isinstance(raw, (float, bool)) or not minimum <= value <= maximum:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(f"PL_WEBRTC_{name} must be an integer from {minimum} to {maximum}.") from None
+        key = "frameRate" if name == "FPS" else name.lower()
+        result[key] = {"ideal": 12 if name == "FPS" and raw is None else value, "max": value}
+    return {"video": result, "audio": False}
+
+
 class BrowserTransport:
     """Track acknowledgements from the supported WebRTC component context."""
 
-    def __init__(self):
+    def __init__(self, config=None, *, alternate=False, cache=None, media_constraints=None):
+        self.config = config
+        self.cache = cache
+        self.media_constraints = media_constraints
+        self.alternate = alternate
+        self.retry_at = None
+        self.retry_used = False
+        self.retry_ready = False
+        self.retry_error = None
         self.context = None
         self.seen_active = False
+        self.seen_playing = False
         self.idle_since = None
         self.stop_sent_at = None
         self.confirmed = False
@@ -197,6 +251,7 @@ class BrowserTransport:
         if state != self.last_connection_state:
             logger.info("WebRTC signalling=%s playing=%s input_track=%s output_track=%s", *state)
             self.last_connection_state = state
+        self.seen_playing |= context.state.playing
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
@@ -208,8 +263,32 @@ class BrowserTransport:
             return
         previous_idle = self.idle_since
         self.observe(self.context)
-        if self.idle_since is not None and previous_idle is None and self.seen_active:
-            processor.connection_lost()
+        if self.idle_since is not None and previous_idle is None:
+            if processor.reconnect is True and self.seen_active or self.cache and self.seen_playing:
+                processor.connection_lost()
+            elif self.seen_playing:
+                processor.request_stop("Browser camera disconnected", interrupted=True)
+
+    def request_retry(self, processor):
+        if self.retry_used or not processor.allow_camera_retry():
+            return
+        self.retry_used = True
+        self.retry_at = time.monotonic()
+
+    def retry_settled(self, now=None):
+        now = time.monotonic() if now is None else now
+        return (self.retry_at is not None and self.idle_without_tracks()
+                and now - max(self.retry_at, self.idle_since or 0) >= PEER_CLOSE_GRACE_SECONDS)
+
+    def refresh(self):
+        config = {"iceServers": self.cache.get(setting("TURNIX_API_TOKEN")).servers}
+        if self.alternate or self.retry_at is not None:
+            try:
+                config = alternate_relay_configuration(config)
+            except ValueError:
+                if self.alternate:
+                    raise
+        self.config = config
 
     def request_shutdown(self):
         if self.stop_sent_at is None:
@@ -223,7 +302,7 @@ class BrowserTransport:
     def can_reset_setup(self, status, now=None):
         now = time.monotonic() if now is None else now
         return (status["ended"] and not status["started"] and not self.seen_active
-                and self.stop_sent_at is not None and now - self.stop_sent_at >= 1.5
+                and self.stop_sent_at is not None and now - self.stop_sent_at >= PEER_CLOSE_GRACE_SECONDS
                 and self.idle_without_tracks())
 
     def shutdown_confirmed(self, status, now=None):
@@ -232,14 +311,24 @@ class BrowserTransport:
         # Keep the component mounted through the stop handshake and settling time.
         self.confirmed = bool(
             status["ended"] and self.stop_sent_at is not None and self.idle_since is not None
-            and now - max(self.stop_sent_at, self.idle_since) >= 1.5
+            and now - max(self.stop_sent_at, self.idle_since) >= PEER_CLOSE_GRACE_SECONDS
             and self.idle_without_tracks()
             and (not status["started"] or status["media_ended"])
         )
         return self.confirmed
 
 
-def completion(status, transport, *, can_reset_setup=False):
+def prepare_camera(*, cloud=False, alternate=False, long_running=False):
+    constraints = camera_constraints()
+    cache = turnix_cache() if setting("PL_TURN_PROVIDER") == "turnix" else None
+    config = rtc_configuration(cloud=cloud, long_running=long_running)
+    if alternate:
+        config = alternate_relay_configuration(config)
+        logger.info("Browser camera using an alternate configured TCP/TLS TURN route")
+    return BrowserTransport(config, alternate=alternate, cache=cache, media_constraints=constraints)
+
+
+def completion(status, transport, *, institutional=False, can_reset_setup=False):
     if status["ended"]:
         st.subheader("Examination completed" if status["started"] else "Examination did not start")
     else:
@@ -270,13 +359,18 @@ def completion(status, transport, *, can_reset_setup=False):
         episodes.metric("Unique episodes", summary["unique_episodes"])
         calibration.metric("Calibration status", summary["calibration_status"])
         st.caption("All observations require human review. They do not establish misconduct.")
-        st.download_button("Download JSON report", json.dumps(summary, indent=2, allow_nan=False),
-                           file_name=f"browser_trial_{summary['session_id']}.json",
-                           mime="application/json", on_click="ignore")
+        if institutional:
+            if status["storage_pending"]:
+                st.error("Report storage is unconfirmed. Keep this page open and retry saving.")
+            else:
+                st.success("Examination report saved for authorized reviewers.")
+        else:
+            st.download_button("Download JSON report", json.dumps(summary, indent=2, allow_nan=False),
+                               file_name=f"browser_trial_{summary['session_id']}.json",
+                               mime="application/json", on_click="ignore")
 
 
 def render(*, cloud=False):
-    from streamlit_webrtc import WebRtcMode, webrtc_streamer
     from cloud_models import ModelUnavailable
     from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
 
@@ -305,37 +399,90 @@ def render(*, cloud=False):
                                                help="Use another configured route if the normal connection timed out. Uses the existing relay credential.")
         if st.button("Start browser examination", type="primary", disabled=not consent):
             try:
-                config = rtc_configuration(cloud=cloud)
-                if alternate_relay:
-                    config = alternate_relay_configuration(config)
-                    logger.info("Browser camera using an alternate configured TCP/TLS TURN route")
-                logger.info("Browser camera ICE configuration: TURN configured=%s", has_turn(config["iceServers"]))
+                transport = prepare_camera(cloud=cloud, alternate=alternate_relay)
+                logger.info("Browser camera ICE configuration: TURN configured=%s", has_turn(transport.config["iceServers"]))
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
                         ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True)
-                    st.session_state.browser_transport = BrowserTransport()
-                    st.session_state.browser_rtc_config = config
+                    st.session_state.browser_transport = transport
             except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
                 st.error(str(error))
                 return
             st.rerun()
-        return
+        if cloud and st.button("Check TURN relay from server", disabled=setting("PL_TURN_PROVIDER") == "turnix" and not consent,
+                               help="Tests the selected camera network route without opening your camera."):
+            from .relay_diagnostics import check_relay
 
-    transport = st.session_state.browser_transport
-    config = st.session_state.browser_rtc_config
-    st.caption("Camera network configuration: " + ("TURN relay configured" if has_turn(config["iceServers"])
-               else "Direct connection / STUN only") + ". The selected connection path depends on the network.")
+            try:
+                config = rtc_configuration(cloud=True)
+                if alternate_relay:
+                    config = alternate_relay_configuration(config)
+                with st.spinner("Checking relay allocation…"):
+                    successful, message = check_relay(config)
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                logger.info("TURN relay diagnostic: %s", message)
+                (st.success if successful else st.warning)(message)
+        return
 
     def reset():
         del st.session_state.browser_processor
-        del st.session_state.browser_transport
-        del st.session_state.browser_rtc_config
-        st.rerun()
+        transport = st.session_state.pop("browser_transport")
+        if transport.cache:
+            transport.cache.discard()
+
+    render_active(processor, st.session_state.browser_transport, reset, remote=cloud)
+
+
+def render_active(processor, transport, reset, *, institutional=False, remote=False):
+    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+
+    reset_label = "Return to my examinations" if institutional else "New browser trial"
+    status = processor.status()
+    refresh_for_retry = not status["stopping"] and transport.retry_settled()
+    if transport.cache and not status["stopping"] and (
+            refresh_for_retry or ((transport.context is None or transport.idle_without_tracks())
+                                  and transport.cache.lease.needs_refresh())):
+        try:
+            if refresh_for_retry:
+                transport.cache.discard()
+            transport.refresh()
+        except ValueError as error:
+            transport.retry_error = str(error)
+            processor.request_stop("Camera relay credentials unavailable", interrupted=True)
+        finally:
+            if refresh_for_retry:
+                transport.retry_at = None
+                transport.retry_ready = transport.retry_error is None
+                if transport.retry_ready:
+                    transport.context = None
+                    transport.idle_since = None
+
+    if not institutional:
+        st.caption("Camera network configuration: " + ("TURN relay configured" if has_turn(transport.config["iceServers"])
+                   else "Direct connection / STUN only") + ". The selected connection path depends on the network.")
+
+    def retry_report(status):
+        if institutional and status["storage_pending"] and st.button("Retry saving report", type="primary"):
+            from services.institution_db import StorageUnavailable
+
+            try:
+                processor.retry_storage()
+            except (StorageUnavailable, PermissionError, ValueError):
+                st.error("The report could not be saved. Contact your administrator if this persists.")
+            else:
+                st.rerun()
 
     if transport.confirmed:
-        completion(processor.status(), transport)
-        if st.button("New browser trial"):
+        status = processor.status()
+        if transport.retry_error:
+            st.error(transport.retry_error)
+        completion(status, transport, institutional=institutional)
+        retry_report(status)
+        if st.button(reset_label, disabled=institutional and status["storage_pending"]):
             reset()
+            st.rerun()
         return
 
     initial_render = True
@@ -346,11 +493,15 @@ def render(*, cloud=False):
         # Only the controls poll. Signalling is reconciled by full app runs,
         # including component events, so timer reruns cannot interrupt an offer.
         with st.container():
+            if transport.retry_error:
+                st.error(transport.retry_error)
             if status["stopping"]:
                 can_reset_setup = transport.can_reset_setup(status)
-                completion(status, transport, can_reset_setup=can_reset_setup)
-                if st.button("New browser trial", disabled=not can_reset_setup):
+                completion(status, transport, institutional=institutional, can_reset_setup=can_reset_setup)
+                retry_report(status)
+                if st.button(reset_label, disabled=not can_reset_setup):
                     reset()
+                    st.rerun()
             else:
                 timer, calibrate, stop = st.columns([1, 1, 1])
                 remaining = status["remaining"]
@@ -365,7 +516,18 @@ def render(*, cloud=False):
                     processor.request_calibration()
                 if stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
-                if status["reconnecting"] and transport.idle_without_tracks():
+                if transport.retry_at is not None:
+                    st.info("Closing the camera connection and preparing another route…")
+                elif transport.retry_ready and (status["reconnecting"] or not status["started"]):
+                    st.info("Camera route prepared. Select Start camera in the video area.")
+                elif (transport.cache and not transport.retry_used and (not institutional or not status["started"])
+                      and (status["reconnecting"] or status["frame_stalled"] or
+                           not status["started"] and status["recovery_seconds"] <= 33)):
+                    st.warning("If the preview is blank or frozen, retry on a new camera connection.")
+                    if st.button("Retry camera connection"):
+                        transport.request_retry(processor)
+                        st.rerun()
+                elif status["reconnecting"] and transport.idle_without_tracks():
                     st.warning(f"Camera disconnected. Select Start camera to retry within the current trial "
                                f"({status['recovery_seconds']}s left).")
                 if not status["started"]:
@@ -374,12 +536,13 @@ def render(*, cloud=False):
                                 f"({status['recovery_seconds']}s left). The exam timer has not started.")
                     else:
                         st.info("Select Start camera in the video area and allow camera access when prompted.")
-                    if cloud and not has_turn(config["iceServers"]):
+                    if remote and not has_turn(transport.config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")
                 elif status["reconnecting"] or status["frame_stalled"]:
                     st.warning(f"Camera frames stopped arriving. Waiting for the connection to recover "
-                               f"({status['recovery_seconds']}s left). The examination timer continues.")
+                               f"({status['recovery_seconds']}s left)." +
+                               (" The examination timer continues." if processor.reconnect else ""))
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -395,8 +558,8 @@ def render(*, cloud=False):
                     fps = status["processed_fps"]
                     st.caption("Camera connected · Monitoring" + (f" · {fps:.1f} processed FPS" if fps is not None else ""))
         status = processor.status()
-        if not initial_render and (transport.shutdown_confirmed(status) or
-                                   status["stopping"] and transport.stop_sent_at is None):
+        if not initial_render and (transport.shutdown_confirmed(status) or transport.retry_settled()
+                                   or status["stopping"] and transport.stop_sent_at is None):
             st.rerun()
 
     controls()
@@ -404,24 +567,20 @@ def render(*, cloud=False):
     status = processor.status()
     if status["stopping"]:
         transport.request_shutdown()
+    retry_peer = transport.retry_ready
     try:
         context = webrtc_streamer(
-            key="browser-camera-" + processor.key,
+            key="browser-camera-" + processor.key + ("-retry" if retry_peer else ""),
             mode=WebRtcMode.SENDRECV,
-            rtc_configuration=config,
-            media_stream_constraints={
-                "video": {"width": {"ideal": 640, "max": 640},
-                          "height": {"ideal": 480, "max": 480},
-                          "frameRate": {"ideal": 12, "max": 15}},
-                "audio": False,
-            },
+            rtc_configuration=transport.config,
+            media_stream_constraints=transport.media_constraints,
             # The native Start action initiates a single getUserMedia request.
             # An automatic True on initial mount can start multiple peers before
             # the frontend has moved out of its initial STOPPED state.
-            desired_playing_state=False if status["stopping"] else None,
+            desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
             queued_video_frames_callback=processor.recv_queued,
-            on_video_ended=processor.on_ended,
-            on_change=lambda: transport.on_change(processor),
+            on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
+            on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
             async_processing=True,
             sendback_audio=False,
             video_html_attrs={"autoPlay": True, "playsInline": True, "controls": False,
@@ -431,6 +590,11 @@ def render(*, cloud=False):
         )
     except Exception as error:
         logger.warning("Browser WebRTC connection failed (%s)", type(error).__name__)
+        if transport.cache and not transport.retry_used and not status["stopping"] and (
+                not institutional or not status["started"]):
+            processor.connection_lost()
+            st.warning("WebRTC signalling failed. Use Retry camera connection to prepare a fresh route.")
+            return
         processor.request_stop("WebRTC connection error", interrupted=True)
         st.error("The WebRTC connection failed. Attempting to stop the camera.")
         return

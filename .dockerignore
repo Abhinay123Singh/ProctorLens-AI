@@ -10,6 +10,8 @@
 !dashboard_ui/
 !dashboard_ui/__init__.py
 !dashboard_ui/browser_monitor.py
+!dashboard_ui/relay_diagnostics.py
+!dashboard_ui/turnix.py
 !dashboard_ui/theme.py
 !services/
 !services/__init__.py
