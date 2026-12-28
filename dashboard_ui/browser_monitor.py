@@ -123,28 +123,42 @@ class BrowserTransport:
         if self.stop_sent_at is None:
             self.stop_sent_at = time.monotonic()
 
+    def idle_without_tracks(self):
+        context = self.context
+        return (context is not None and not context.state.playing and not context.state.signalling
+                and context.input_video_track is None and context.output_video_track is None)
+
+    def can_reset_setup(self, status, now=None):
+        # A browser can deny camera access before the component sends any
+        # signalling state. Allow replacing that component without claiming
+        # that the browser acknowledged peer shutdown.
+        now = time.monotonic() if now is None else now
+        return (status["ended"] and not status["started"] and not self.seen_active
+                and self.stop_sent_at is not None and now - self.stop_sent_at >= 1.5
+                and self.idle_without_tracks())
+
     def shutdown_confirmed(self, status, now=None):
         now = time.monotonic() if now is None else now
-        context = self.context
         # The frontend reports idle at STOPPING, before its delayed peer close.
         # Keep the component mounted through the stop handshake and settling time.
         self.confirmed = bool(
             status["ended"] and self.stop_sent_at is not None and self.idle_since is not None
             and now - max(self.stop_sent_at, self.idle_since) >= 1.5
-            and context is not None and not context.state.playing and not context.state.signalling
-            and context.input_video_track is None and context.output_video_track is None
+            and self.idle_without_tracks()
             and (not status["started"] or status["media_ended"])
         )
         return self.confirmed
 
 
-def completion(status, transport):
+def completion(status, transport, *, can_reset_setup=False):
     if status["ended"]:
         st.subheader("Examination completed" if status["started"] else "Examination did not start")
     else:
         st.subheader("Ending examination")
     if transport.confirmed:
         st.success("Camera stopped · WebRTC session closed")
+    elif can_reset_setup:
+        st.info("Check browser camera permissions and device availability before starting a new trial.")
     elif transport.stop_sent_at is not None and time.monotonic() - transport.stop_sent_at > 8:
         st.warning("Camera shutdown is unconfirmed. If the camera indicator remains on, "
                    "close this browser tab after downloading the report.")
@@ -212,13 +226,17 @@ def render(*, cloud=False):
 
     transport = st.session_state.browser_transport
     config = st.session_state.browser_rtc_config
+
+    def reset():
+        del st.session_state.browser_processor
+        del st.session_state.browser_transport
+        del st.session_state.browser_rtc_config
+        st.rerun()
+
     if transport.confirmed:
         completion(processor.status(), transport)
         if st.button("New browser trial"):
-            del st.session_state.browser_processor
-            del st.session_state.browser_transport
-            del st.session_state.browser_rtc_config
-            st.rerun()
+            reset()
         return
 
     initial_render = True
@@ -230,8 +248,10 @@ def render(*, cloud=False):
         # including component events, so timer reruns cannot interrupt an offer.
         with st.container():
             if status["stopping"]:
-                completion(status, transport)
-                st.button("New browser trial", disabled=True)
+                can_reset_setup = transport.can_reset_setup(status)
+                completion(status, transport, can_reset_setup=can_reset_setup)
+                if st.button("New browser trial", disabled=not can_reset_setup):
+                    reset()
             else:
                 timer, calibrate, stop = st.columns([1, 1, 1])
                 remaining = status["remaining"]

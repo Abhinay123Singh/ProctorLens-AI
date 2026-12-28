@@ -308,6 +308,24 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertTrue(transport.shutdown_confirmed(processor.status(), now=time.monotonic() + 5))
         self.assertIsNotNone(processor.status()["summary"])
 
+    def test_ended_setup_can_reset_without_acknowledging_shutdown(self):
+        transport = browser_monitor.BrowserTransport()
+        context = SimpleNamespace(
+            state=SimpleNamespace(playing=False, signalling=False),
+            input_video_track=None, output_video_track=None,
+        )
+        status = {"started": False, "ended": True}
+        transport.observe(context)
+        transport.request_shutdown()
+        self.assertFalse(transport.can_reset_setup(status, now=transport.stop_sent_at))
+        settled = transport.stop_sent_at + 2
+        self.assertTrue(transport.can_reset_setup(status, now=settled))
+        self.assertFalse(transport.shutdown_confirmed(status, now=settled))
+        context.state.signalling = True
+        transport.observe(context)
+        context.state.signalling = False
+        self.assertFalse(transport.can_reset_setup(status, now=settled))
+
     def test_mode_selection_preserves_local_gate(self):
         with patch.dict(os.environ, PL_LOCAL="1", PL_BROWSER="1"):
             self.assertFalse(browser_monitor.enabled())
