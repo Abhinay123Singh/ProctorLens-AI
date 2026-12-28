@@ -1,5 +1,43 @@
 # Phase 16 production stabilization
 
+## Subsequent stabilization verification (2026-12-28)
+
+The staged Phase 16 work was preserved in checkpoint `15222f3` on `feature/fullstack-cloud-deployment`. The following verification is from the subsequent working revision. Earlier measurements and deployment observations remain historical in the remainder of this report.
+
+| Area | Root cause and change |
+| --- | --- |
+| Workstation calibration and MySQL | The desktop monitor used the name `requested` for a calibration timestamp after importing the database configuration function of the same name. Finishing any calibrated run could raise a `TypeError` before the canonical report, SQLite completion and MySQL outbox were saved. The timestamp has a distinct name, and both the standalone monitor and authenticated assignment path now have calibrated finalization tests. The exact cause of the previously missing December 28 records cannot be established without the original process configuration and logs. |
+| Recovery and synchronization | A duplicate UUID could return a successful receipt for a different report. The mirror now compares the existing immutable report before accepting a retry. The dashboard retains the durable receipt state, malformed queued payloads are marked failed while processing continues, and a concurrent retry reads back the recorded status. |
+| Local authorization | The OpenCV subprocess now checks its bound candidate account and assignment every two seconds. Logout, account or examiner revocation, or an unavailable authorization check ends the session and attempts normal finalization. |
+| Camera relay configuration | A hosted explicit empty or STUN-only ICE list could override configured Cloudflare TURN credentials. This misconfiguration now gives a configuration error before camera initialization. Loopback-only tests can still explicitly request an empty list. |
+| Export consistency | CSV previously contained only headers when the timeline was empty. It now includes session metadata and metrics even for zero observations, and includes calibration attempts and full authorized review history. PDF and XLSX include monitoring pause and frame-gap counts. JSON also retains frame-gap duration. |
+
+### Current verification
+
+| Major feature | Status | Evidence |
+| --- | --- | --- |
+| Regression suite, authentication, role scopes, registration, duplicate scheduling, cancellation, report formats, calibration, timer, evidence consent and synchronization recovery | PASS | `python -B -m pytest -q -p no:cacheprovider --tb=short` completed with 162 passed and 4 subtests passed in 61.54 seconds. The pre-change checkpoint passed 155 tests and 4 subtests. |
+| Installed dependency compatibility | PASS | `python -m pip check` reported no broken requirements. |
+| Real CPU inference with generated frames | PASS | `python -B -m cloud.smoke` completed both trials. Startup 8.479 s cold and 0.429 s warm. YOLO sample 1034.37 ms cold and 369.15 ms warm. |
+| Real MySQL persistence, rollback, retry and session-event consistency | PASS | A new temporary MySQL 8.4.9 server used verified TLS and a least-privilege mirror account. `verify_mysql.py --rollback-check pl_mirror_test`, `--sync-check pl_mirror_test`, and `--audit` confirmed one committed session, two observations, zero orphan events, and a declared foreign key after the connection-loss and concurrent retry scenarios. The first attempts failed during TLS setup because the temporary server certificate lacked required extensions; correcting the certificate resolved the failure without weakening verification. |
+| Institutional MySQL and generated-camera integration | PASS | `python -B -m institution.verify`, `node test_browser_lifecycle.cjs`, and `python -B -m institution.verify --browser-result` passed against two independent temporary TLS schemas. Chrome completed the authenticated generated-camera examination and calibration, closed its track and peer, and a separate examiner retrieved one observation at 6.59 processed FPS. The temporary server was shut down after testing. |
+| Dependency vulnerability audit | FAIL | Strict `pip-audit --strict --no-deps --disable-pip -r installed.txt` found Pillow 13.0.0 CVE-2026-137940 with no fix version. The advisory lists no patched release. The strict gate remains enabled. |
+| Source and private artifact checks | PASS | Gitleaks 8.30.1, verified using the release checksum, scanned the checkpoint history with fully redacted output and reported no leaks. The index and tracked-path review found no personal reports, evidence, databases, secrets files or private keys. |
+| Existing personal MySQL data and migration | BLOCKED | The application credentials were absent from this process environment. No migration, backfill or writes to the personal database were performed in this verification. |
+| Live public URL and exact current source revision | BLOCKED | Signed-out HTTPS requests to the landing URL and `/_stcore/health` returned HTTP 303 to Streamlit authentication. The remote public branch was `51759497eb7a8286e57e8506f2f67132c9bd8508` at inspection. A prior authenticated source observation is recorded below; the current deployed revision requires an authorized browser. |
+| Hosted generated and physical camera, relay allocation, Chrome/Edge/Firefox on external networks | BLOCKED | This verification could not access the signed-in app or a physical camera. The earlier hosted generated-camera trial failed to produce frames. The relay guard is covered by tests but does not establish connectivity. |
+| Hosted institutional deployment | BLOCKED | No cloud database or authenticated Streamlit owner settings were available. |
+
+The existing [dependency advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) remains unresolved. The installed and published Pillow release is 13.0.0. Deployments must retain the audit gate and repeat verification when a compatible fix ships.
+
+The subsequent targeted `python -B -m pytest -q -p no:cacheprovider --tb=short test_phase9.py` run passed 20 tests, including the administrator's disabled-mirror empty state. The test runner excludes the interactive camera scripts and legacy snapshots defined in `pytest.ini`. The actual workplace and hosted physical-camera paths were not exercised in this verification.
+
+### Operator actions pending
+
+1. On the workstation, stop active examinations, back up the SQLite workspace, local reports, evidence and MySQL schema, and follow the [additive migration and least-privilege setup](docs/database.md#install-and-recover). Run `verify_mysql.py --rollback-check examguard_test` and `--sync-check examguard_test` with an isolated configured test schema. Launch the dashboard in PowerShell with `$env:PL_LOCAL='1'` and the five `PL_DB_*` settings loaded into the same process environment. Use a private credential prompt for the password. Run a new consented synthetic examination with calibration and query the UUID mapping, session and events. Review `--backfill` output before explicitly approving historical synchronization.
+2. Sign in to the repository and Streamlit owner account. Verify the public demo uses `feature/cloud-webcam` and `cloud/app.py`, with public sharing intended for synthetic inputs. Enter both short-lived TURN provider settings through private secrets, remove the explicit ICE override, reboot, and compare the source SHA with the reviewed remote commit. Test generated media and then a consenting physical camera on Chrome, Edge and a second network. Firefox acceptance remains optional. Check the health endpoint, annotated preview, timer, calibration, final report and camera release.
+3. Use the [restricted institutional deployment runbook](docs/deployment.md#restricted-institutional-deployment) to configure a persistent reachable TLS MySQL schema, private hosting and console administrator bootstrap. Verify access controls, report persistence and the physical camera before onboarding candidates.
+
 ## Final verification record
 
 The workstation investigation found six completed SQLite runs. The existing canonical reports included two saved MySQL receipts, one local-only report, and eleven reports without a sync state. The backfill preview found one eligible report and skipped thirteen. The workstation’s historical MySQL data was left untouched. The exact configuration of the process that produced the December 28 reports is unavailable.

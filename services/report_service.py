@@ -35,15 +35,21 @@ def csv_bytes(record):
     metadata = ("candidate_id","candidate","institution","exam","subject",
                 "session_duration_s","minutes","calibration_status","status")
     counters = review_counts(record)
+    session_fields = ("average_webcam_fps", "average_phone_latency_ms", "monitoring_pauses", "frame_gaps",
+                      "evidence_count", "automatic_evidence_consent")
     keys += metadata + ("session_started_at","event_started_at","planned_duration_s","active_duration_s","pause_s",
-                        "mysql_status","end_reason",*counters)
+                        "mysql_status","end_reason",*counters,*session_fields,"calibration_attempts","audit_history")
     timing = durations(record)
     writer.writerow(keys)
-    for event in record["timeline"]:
-        latest = next((a for a in reversed(record["audit"]) if a["episode"] == str(event["id"])),{})
+    for index, event in enumerate(record["timeline"] or [{}]):
+        latest = next((a for a in reversed(record["audit"]) if a["episode"] == str(event.get("id"))),{})
         row = {**event, **{k:latest.get(k) for k in ("reviewer","remarks","recorded_at")},
                "session_id":record["session_id"], "evidence":" | ".join(export_refs(record, event))}
         row.update({k:record.get(k) for k in metadata})
+        row.update({k:record.get(k) for k in session_fields})
+        if index == 0:
+            row.update(calibration_attempts=json.dumps(record.get("calibration_attempts") or [], ensure_ascii=False),
+                       audit_history=json.dumps(record["audit"], ensure_ascii=False))
         row.update(counters)
         row.update(timing, started_at=record.get("started_at"),
                    session_started_at=local_clock(record.get("started_at")),
@@ -76,7 +82,7 @@ def export_name(record):
 def json_view(record):
     fields = ("session_id", "candidate_id", "candidate", "institution", "exam", "subject", "started_at",
               "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
-              "pause_s", "frame_gaps", "average_webcam_fps", "average_phone_latency_ms",
+              "pause_s", "frame_gaps", "frame_gap_s", "average_webcam_fps", "average_phone_latency_ms",
               "mysql_status",
               "automatic_evidence_consent", "evidence_count", "monitoring_pauses", "notice")
     event_fields = ("id", "event_id", "event_ids", "event", "family", "time", "start_s", "end_s",
@@ -138,7 +144,8 @@ def pdf(record, evidence_images=()):
                        ("Institution","institution"),("Exam","exam"),("Subject","subject"),
                        ("Review status","status"),("MySQL mirror","mysql_status"),("Ended","end_reason"),
                        ("Webcam FPS","average_webcam_fps"),
-                       ("Phone inference (ms)","average_phone_latency_ms")):
+                       ("Phone inference (ms)","average_phone_latency_ms"),
+                       ("Monitoring pauses","monitoring_pauses"),("Frame gaps","frame_gaps")):
         value = local_clock(record.get(key)) if key=="started_at" else record.get(key)
         details.append([p(label),p(display(value))])
     timing = durations(record)
@@ -207,7 +214,7 @@ def xlsx(record):
     append(sheet,["ProctorLens AI","Session summary"])
     for key in ("candidate_id","candidate","institution","exam","subject","session_id","started_at",
                 "calibration_status","status","evidence_count","mysql_status","end_reason",
-                "average_webcam_fps","average_phone_latency_ms"):
+                "average_webcam_fps","average_phone_latency_ms","monitoring_pauses","frame_gaps"):
         value = local_clock(record.get(key)) if key == "started_at" else record.get(key)
         append(sheet,[key.replace("_"," ").title(),value if value is not None else "Unavailable"])
     for key, value in review_counts(record).items():

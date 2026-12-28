@@ -72,6 +72,8 @@ def extended_cloudflare_credentials(key, token):
 def rtc_configuration(*, cloud=False, long_running=False):
     # This configuration is sent to the browser. Use only short-lived TURN credentials.
     raw = setting("PL_WEBRTC_ICE_SERVERS")
+    key = setting("CLOUDFLARE_TURN_KEY_ID")
+    token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
     if raw is not None and (not isinstance(raw, str) or raw.strip()):
         try:
             servers = json.loads(raw)
@@ -79,10 +81,11 @@ def rtc_configuration(*, cloud=False, long_running=False):
         except (TypeError, ValueError):
             raise ValueError("PL_WEBRTC_ICE_SERVERS must be a valid JSON list. "
                              "TURN entries require a username and credential.") from None
+        if cloud and (key is not None or token is not None) and not has_turn(servers):
+            raise ValueError("The explicit ICE configuration disables the configured TURN relay. "
+                             "Remove PL_WEBRTC_ICE_SERVERS to use Cloudflare TURN.")
         return {"iceServers": servers}
 
-    key = setting("CLOUDFLARE_TURN_KEY_ID")
-    token = setting("CLOUDFLARE_TURN_KEY_API_TOKEN")
     if key is None and token is None:
         return {"iceServers": [{"urls": "stun:stun.l.google.com:19302"}] if cloud else []}
     if not all(isinstance(value, str) and value.strip() for value in (key, token)):

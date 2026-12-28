@@ -182,7 +182,7 @@ SQLite initializes through administrator setup. To enable the optional MySQL mir
 ## Reports and privacy
 
 - SQLite stores workspace state, pending MySQL synchronization and review decisions. Local JSON and CSV store session measurements and timelines. The optional MySQL mirror writes a completed report and its observations in one transaction keyed by the application session UUID.
-- PDF summarizes the session and review audit. XLSX includes session, observations, reviews, and analytics sheets. CSV provides one row per timeline episode with distinct session and event timestamps. JSON exports the authorized session view.
+- PDF summarizes the session and review audit. XLSX includes session, observations, reviews, and analytics sheets. CSV includes one row per timeline episode (or a session-only row when there are no observations), distinct timestamps, session metrics, and the audit history. JSON exports the authorized session view.
 - Passwords are hashed with Argon2id. The local workspace requires an authenticated loopback request and service-level role checks. Keep the workstation and its backups private.
 - **No photos** still permits desktop observations and prevents automatic image capture. With consent, authorized reviewers can view eligible linked evidence and explicitly include previews in a PDF. Use the evidence availability setting and the session-scoped cleanup command under the institution’s retention policy. [Evidence retention and privacy](docs/database.md#privacy-and-retention)
 - Browser monitoring processes video live with audio disabled. The demo holds its synthetic summary in memory. The institutional workspace stores summaries and review decisions in MySQL. Both browser modes omit saved photographs and recordings. Set retention for database records, backups and downloaded reports before onboarding candidates.
@@ -196,7 +196,7 @@ python -m pytest -q
 python -m pip check
 ```
 
-The Phase 16 checks use generated media in browser automation and real verified-TLS MySQL in disposable schemas. The Windows CPU smoke measured **7.54 s cold** and **0.60 s warm** for model startup, with first YOLO sample times of **1593.74 ms** and **615.01 ms**. An earlier manual workstation run measured **13.96 webcam FPS** and **99.30 ms mean phone inference latency**. Results are run-specific. Physical hosted acceptance and labeled model accuracy remain open. [Phase 16 verification](PHASE_16_REPORT.md) · [Benchmark methodology](docs/testing.md)
+The latest Windows regression run passed **162 tests and 4 subtests**, with `pip check` reporting compatible installed dependencies. Verified-TLS MySQL 8.4.9 tests confirmed reliable synchronization and institutional role workflows in disposable schemas. An authenticated generated-camera Chrome trial saved a report at **6.59 processed FPS**. The separate CPU smoke measured **8.479 s cold** and **0.429 s warm** for model startup, with YOLO sample times of **1034.37 ms** and **369.15 ms**. An earlier manual workstation run measured **13.96 webcam FPS** and **99.30 ms mean phone inference latency**. Results are run-specific. The strict dependency audit remains failed for Pillow CVE-2026-137940, and physical hosted acceptance remains pending. [Phase 16 verification](PHASE_16_REPORT.md) · [Benchmark methodology](docs/testing.md)
 
 ## Screenshots
 

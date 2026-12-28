@@ -160,7 +160,8 @@ def mirror(summary, candidate, warnings, phone_count):
             raise ValueError("Invalid session ID")
         started = utc(summary["started_at"])
         ended = started + timedelta(seconds=summary["session_duration_s"])
-        payload = json.dumps({k: v for k, v in summary.items() if not k.startswith("mysql_")}, allow_nan=False)
+        report = {k: v for k, v in summary.items() if not k.startswith("mysql_")}
+        payload = json.dumps(report, allow_nan=False)
         with Database() as db:
             db.check_schema()
             if not db.has_mirror_table():
@@ -170,9 +171,11 @@ def mirror(summary, candidate, warnings, phone_count):
                 db.cursor.execute("""INSERT INTO proctorlens_mirror_sessions(session_uuid,report)
                     VALUES(%s,%s) ON DUPLICATE KEY UPDATE session_uuid=proctorlens_mirror_sessions.session_uuid""",
                                   (session, payload))
-                db.cursor.execute("""SELECT legacy_session_id FROM proctorlens_mirror_sessions
+                db.cursor.execute("""SELECT legacy_session_id,report FROM proctorlens_mirror_sessions
                     WHERE session_uuid=%s FOR UPDATE""", (session,))
-                sid = db.cursor.fetchone()[0]
+                sid, stored_report = db.cursor.fetchone()
+                if sid is not None and json.loads(stored_report) != json.loads(payload):
+                    raise ValueError("Session UUID already belongs to a different report.")
                 if sid is None:
                     sid = db.create_session(candidate, started)
                     for event in summary["observations"]:
@@ -252,13 +255,23 @@ def retry(root, session=None):
     results = {}
     for row in rows:
         sid = row["session"]
-        result = mirror(json.loads(row["payload"]), row["candidate"], row["warnings"], row["phone_count"])
+        try:
+            summary = json.loads(row["payload"])
+            if not isinstance(summary, dict) or summary.get("session_id") != sid:
+                raise ValueError("Queued report session ID mismatch")
+            result = mirror(summary, row["candidate"], row["warnings"], row["phone_count"])
+        except (TypeError, ValueError):
+            logger.warning("Invalid MySQL outbox payload; synchronization failed")
+            result = {"mysql_status": "failed"}
         status = result["mysql_status"]
+        if status == "local":
+            status = "failed"  # A queued report still requires its original destination.
         with connection(root) as local:
             local.execute("""UPDATE mysql_outbox SET status=?, remote_id=?, server=?,
                 payload=CASE WHEN ?='saved' THEN NULL ELSE payload END
                 WHERE session=? AND status<>'saved'""",
                 (status, result.get("mysql_session_id"), result.get("mysql_server"), status, sid))
+            status = local.execute("SELECT status FROM mysql_outbox WHERE session=?", (sid,)).fetchone()[0]
         results[sid] = status
         if status == "pending":
             break

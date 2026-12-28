@@ -445,6 +445,17 @@ def prepare(root,token,aid,sid=None,consent=False):
                        (sid,aid,datetime.now(timezone.utc).isoformat(),int(consent)))
         return snapshot
 
+def check_local_run(root, token, sid):
+    """Stop desktop monitoring when the bound account or assignment loses access."""
+    with authorized(root, token, STUDENT) as (db, user):
+        active = db.execute("""SELECT 1 FROM runs r JOIN assignments a ON a.id=r.assignment
+            JOIN schedule s ON s.id=a.exam_id JOIN roster p ON p.cid=a.cid
+            JOIN accounts e ON e.email=s.examiner
+            WHERE r.session=? AND a.cid=? AND r.completed IS NULL AND p.archived=0
+                AND e.enabled=1 AND e.role=?""", (sid, user["cid"], STAFF)).fetchone()
+        if not active:
+            raise PermissionError("The examination is no longer authorized.")
+
 def finish(root,summary, *, mirror=None):
     sid = str(summary["session_id"])
     with registry.connection(root) as db:

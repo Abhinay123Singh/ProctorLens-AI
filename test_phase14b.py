@@ -202,7 +202,9 @@ class CloudConfigurationTests(unittest.TestCase):
             self.assertEqual(provider.call_args.args, ("fake-id", "fake-token"))
             with patch.dict(settings, PL_WEBRTC_ICE_SERVERS="[]"):
                 provider.reset_mock()
-                self.assertEqual(browser_monitor.rtc_configuration(cloud=True), {"iceServers": []})
+                with self.assertRaisesRegex(ValueError, "disables the configured TURN relay"):
+                    browser_monitor.rtc_configuration(cloud=True)
+                self.assertEqual(browser_monitor.rtc_configuration(), {"iceServers": []})
                 provider.assert_not_called()
         for raw in ('not-json-secret', '{"urls":"stun:example.org"}', '[{"urls":"https://example.org"}]',
                     '[{"urls":"turn:relay.example.org:3478"}]'):

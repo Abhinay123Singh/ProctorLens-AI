@@ -63,7 +63,7 @@ The tables must be InnoDB. One transaction claims the UUID, inserts the legacy r
 3. Set `PL_DB_HOST`, `PL_DB_PORT`, `PL_DB_NAME`, `PL_DB_USER` and `PL_DB_PASSWORD` in the shell that starts the loopback dashboard. The monitor inherits that process environment. The app does not load `.env` automatically. **Settings → Workstation MySQL mirror** or `python verify_mysql.py --retry-pending` retries queued work after connectivity or access is restored.
 4. Use `python verify_mysql.py --backfill` for a read-only preview. After operator approval of the historical inserts, run `python verify_mysql.py --backfill --apply --confirm-schema examguard_db`. It accepts canonical UUID reports explicitly saved in local mode, and current-format reports that never reached the queue and match the configured destination. Resolve any unconfirmed legacy attempts independently.
 
-The raw local JSON records the sync state at save time. The dashboard and new exports use the current receipt. Pending jobs are bound to their original host, port and schema. If rolling back the application version, keep the additive tables and keep the old mirror writer disabled until the pending UUIDs are reconciled.
+The raw local JSON records the sync state at save time. The dashboard and new exports use the durable receipt. A matching UUID with different report content is a synchronization failure, and a malformed queued payload remains failed while other valid jobs can continue. Pending jobs are bound to their original host, port and schema. If rolling back the application version, keep the additive tables and keep the old mirror writer disabled until the pending UUIDs are reconciled.
 
 ### MySQL validation
 

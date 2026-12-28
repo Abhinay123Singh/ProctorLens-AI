@@ -250,7 +250,22 @@ class PortalTests(unittest.TestCase):
     def test_workspace_monitor_ends_after_confirmed_q(self):
         self.check_workspace_monitor(consent=False, end_with_q=True)
 
-    def check_workspace_monitor(self, consent, end_with_q=False):
+    def test_workspace_calibration_can_finalize_and_synchronize(self):
+        self.check_workspace_monitor(consent=False, end_with_q=True, calibrate=True)
+
+    def test_local_active_run_rechecks_candidate_authorization(self):
+        p.manage(self.root, self.admin, "create", "staff@test.org", p.STAFF, self.pw)
+        cid = p.register(self.root, "Synthetic", "candidate@test.org", self.pw)
+        p.schedule(self.root, self.admin, "Practice", "Math", date.today(), 1, "staff@test.org", "Read", [cid])
+        token = p.login(self.root, "candidate@test.org", self.pw)
+        assignment = p.workspace(self.root, token)[2][0]["id"]
+        p.prepare(self.root, token, assignment, "active-fixture", False)
+        p.check_local_run(self.root, token, "active-fixture")
+        p.logout(self.root, token)
+        with self.assertRaises(PermissionError):
+            p.check_local_run(self.root, token, "active-fixture")
+
+    def check_workspace_monitor(self, consent, end_with_q=False, calibrate=False):
         import runpy
         import os
         import time
@@ -270,6 +285,8 @@ class PortalTests(unittest.TestCase):
         original = runpy.run_path
 
         def press_q_twice():
+            if calibrate:
+                yield ord("c")
             yield ord("q")
             time.sleep(0.85)
             yield ord("q")
@@ -277,7 +294,7 @@ class PortalTests(unittest.TestCase):
         def launch(script, *, run_name):
             import cv2
             camera = cv2.VideoCapture.return_value
-            camera.read.side_effect = [(True,fixture.img)]*3
+            camera.read.side_effect = [(True,fixture.img)]*(4 if calibrate else 3)
             with patch("sys.argv",[script,"--workspace"]),patch("sys.stdin",StringIO(json.dumps(request))), \
                  patch.dict(os.environ,PL_DB_USER="mock",PL_DB_PASSWORD=secrets.token_urlsafe()), \
                  patch("services.portal.remaining", return_value=60,
@@ -293,6 +310,8 @@ class PortalTests(unittest.TestCase):
         self.assertNotEqual(row["session"], "17")
         self.assertEqual(summary["mysql_status"], "pending")
         self.assertEqual(summary["end_reason"], "Ended by user" if end_with_q else "Time limit reached")
+        if calibrate:
+            self.assertTrue(summary["calibration_attempts"])
         if not end_with_q:
             self.assertGreater(summary["raw_event_count"], 0)
         self.assertFalse(list((root/"reports").glob("unified_timeline*")))
@@ -345,6 +364,9 @@ class PortalTests(unittest.TestCase):
                         self.assertEqual(fields,[])
                     for label in ("Add Candidate","Settings"):
                         click(app,label)
+                    if email == self.email:
+                        self.assertTrue(any("MySQL is disabled" in item.value for item in app.info))
+                        self.assertTrue(next(button for button in app.button if button.label == "Retry saved reports").disabled)
                 click(app,"Log out")
                 self.assertIn("Sign In",[b.label for b in app.button])
 

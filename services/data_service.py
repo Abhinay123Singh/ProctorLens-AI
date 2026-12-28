@@ -166,7 +166,8 @@ def mysql_sessions(records, reserved_ids=()):
                 if sid in mappings:
                     uuid, payload = mappings[sid]
                     if uuid in records:
-                        records[uuid].update(mysql_status="saved", mysql_session_id=int(sid), mysql_server=server)
+                        # A UUID lookup alone cannot confirm that the saved snapshot
+                        # matches this local report. The durable receipt is authoritative.
                         continue
                     record = json.loads(payload)
                     if safe_id(uuid) and record.get("session_id") == uuid:

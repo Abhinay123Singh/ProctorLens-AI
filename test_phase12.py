@@ -90,6 +90,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(backfill(self.root), {"eligible": 1, "unconfirmed_or_legacy": 2})
         self.assertFalse((self.root / ".proctorlens").exists())
 
+    def test_invalid_outbox_payload_does_not_block_other_sessions(self):
+        receipt = dict(mysql_status="saved", mysql_session_id=42, mysql_server="fixture/schema")
+        with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture"), \
+                patch("database.mirror", return_value=receipt) as remote:
+            with registry.connection(self.root) as db:
+                enqueue(db, {"session_id": "bad"}, "Synthetic", 0, 0)
+                enqueue(db, {"session_id": "good"}, "Synthetic", 0, 0)
+                db.execute("UPDATE mysql_outbox SET payload=? WHERE session=?", ("{", "bad"))
+            self.assertEqual(retry(self.root), {"bad": "failed", "good": "saved"})
+            remote.assert_called_once_with({"session_id": "good"}, "Synthetic", 0, 0)
+
     def test_review_validation_and_persistence_after_new_sign_in(self):
         password = secrets.token_urlsafe()
         portal.setup(self.root,"Synthetic","admin@example.test",password)

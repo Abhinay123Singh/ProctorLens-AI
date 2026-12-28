@@ -77,6 +77,8 @@ def monitor(resources, root, workspace_request):
 
     end_reason = "Monitoring error"
     camera_failed_at = None
+    authorization_ended = False
+    next_auth_check = time.monotonic() + 2
     try:
         camera_cleanup.callback(cv2.destroyAllWindows)
 
@@ -90,6 +92,14 @@ def monitor(resources, root, workspace_request):
         while True:
 
             now = time.monotonic()
+            if workspace_request and now >= next_auth_check:
+                try:
+                    portal.check_local_run(root, workspace_request["token"], analytics.session_id)
+                except (PermissionError, sqlite3.Error, OSError):
+                    authorization_ended = True
+                    end_reason = "Examination authorization ended or could not be verified"
+                    break
+                next_auth_check = now + 2
             if pipeline.remaining(now) == 0:
                 end_reason = "Time limit reached"
                 break
@@ -121,11 +131,11 @@ def monitor(resources, root, workspace_request):
                 break
 
             if key in (ord("c"), ord("C")):
-                requested = time.monotonic()
-                if pipeline.remaining(requested) == 0:
+                calibration_requested_at = time.monotonic()
+                if pipeline.remaining(calibration_requested_at) == 0:
                     end_reason = "Time limit reached"
                     break
-                pipeline.request_calibration(requested)
+                pipeline.request_calibration(calibration_requested_at)
 
             elif key in (ord("q"),ord("Q")):
                 pressed = time.monotonic()
@@ -145,7 +155,7 @@ def monitor(resources, root, workspace_request):
             print("Camera cleanup failed",type(error).__name__)
         try:
             summary = pipeline.finish(end_reason, now=session_end,
-                                      interrupted=camera_failed_at is not None, diagnostics=True)
+                                      interrupted=camera_failed_at is not None or authorization_ended, diagnostics=True)
             print("Saved evidence:", len(pipeline.evidence_capture.files),
                   "Skipped/failed:", len(pipeline.evidence_capture.failures))
             # Project the same finalized rows into each legacy exporter.
@@ -284,6 +294,8 @@ def monitor(resources, root, workspace_request):
 
     if workspace_request and camera_failed_at is not None:
         raise RuntimeError("Camera stopped during the examination. The session was finalized.")
+    if authorization_ended:
+        raise RuntimeError("Examination authorization ended. The session was finalized.")
 
 
 if __name__ == "__main__":

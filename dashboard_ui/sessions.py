@@ -79,8 +79,6 @@ def detail(s, *, institutional=False):
         st.caption("Local report saved.")
     elif storage == "institutional":
         st.caption("Saved in institutional storage.")
-    elif storage == "local":
-        st.caption("Saved in local report mode.")
     if s.get("end_reason"):
         st.caption(f"Session ended · {s['end_reason']}")
     links = [("Review items","Review center"),("Session report","Reports")]

@@ -70,6 +70,19 @@ class Phase11Tests(unittest.TestCase):
         connection.rollback.assert_called_once()
         connection.close.assert_called_once()
 
+    def test_mirror_rejects_uuid_collision_with_different_report(self):
+        connection = self.connection()
+        cursor = connection.cursor.return_value
+        other = dict(self.summary(), candidate="Another synthetic candidate")
+        cursor.fetchone.side_effect = [("PRI", "auto_increment"), ("InnoDB",),
+                                       ("server", "schema"), (42, json.dumps(other))]
+        with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture"), \
+                patch("pymysql.connect", return_value=connection):
+            self.assertEqual(mirror(self.summary(), "Synthetic", 0, 1), {"mysql_status": "failed"})
+        connection.rollback.assert_called_once()
+        connection.commit.assert_not_called()
+        self.assertFalse(any("INSERT INTO exam_events" in call.args[0] for call in cursor.execute.call_args_list))
+
     def test_mirror_with_ca_uses_a_verified_tls_context(self):
         with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture",
                         PL_DB_SSL_CA="fixture-ca.pem"), \
@@ -109,6 +122,21 @@ class Phase11Tests(unittest.TestCase):
         self.assertEqual(records["mysql-8"]["timeline"][0]["confidence"], .75)
         db.__exit__.assert_called_once()
 
+    def test_mysql_read_does_not_override_failed_receipt_on_uuid_match(self):
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.identity.return_value = "server/schema"
+        db.has_mirror_table.return_value = True
+        db.cursor.fetchall.side_effect = [
+            [(42, "abc", json.dumps(dict(session_id="abc", candidate="Remote")))],
+            [(42, "Remote", datetime(2026, 1, 1, 12), 10)], []]
+        records = {"abc": dict(candidate="Local", timeline=[], mysql_status="failed")}
+        with patch.dict("os.environ", PL_DB_USER="fixture", PL_DB_PASSWORD="fixture"), \
+                patch("database.Database", return_value=db):
+            self.assertEqual(data_service.mysql_sessions(records), "MySQL + local reports")
+        self.assertEqual(records["abc"]["mysql_status"], "failed")
+        self.assertEqual(records["abc"]["candidate"], "Local")
+
     def test_csv_unique_fields_and_review_exports_preserve_raw_report(self):
         summary = self.summary()
         summary.update(minutes=5, pause_s=10, session_duration_s=310.05)
@@ -139,8 +167,21 @@ class Phase11Tests(unittest.TestCase):
         self.assertEqual([float(row[k]) for k in ("planned_duration_s","active_duration_s","pause_s","session_duration_s")],
                          [300, 300.05, 10, 310.05])
         self.assertEqual(row["remarks"], "Revised decision")
+        self.assertEqual(json.loads(row["audit_history"]), audit)
         self.assertEqual(book["Reviews"].max_row, 3)
         self.assertEqual(json.loads(json.dumps(record))["audit"], audit)
+
+    def test_empty_timeline_csv_retains_session_details_and_metrics(self):
+        record = data_service.decorate([dict(session_id="empty", timeline=[], candidate="Synthetic",
+                                             session_duration_s=60, raw_event_count=0,
+                                             average_webcam_fps=12.5)], [])[0]
+        row, = csv.DictReader(StringIO(report_service.csv_bytes(record).decode("utf-8-sig")))
+        self.assertEqual(row["session_id"], "empty")
+        self.assertEqual(row["candidate"], "Synthetic")
+        self.assertEqual(float(row["session_duration_s"]), 60)
+        self.assertEqual(float(row["average_webcam_fps"]), 12.5)
+        self.assertEqual(row["event"], "")
+        self.assertEqual(json.loads(row["audit_history"]), [])
 
     def test_recent_sessions_sort_by_instant_and_keep_naive_clock(self):
         starts = [("older", "2026-01-02T00:30:00+05:30"),
@@ -165,7 +206,7 @@ class Phase11Tests(unittest.TestCase):
         connection = MagicMock()
         cursor = connection.cursor.return_value
         cursor.fetchall.return_value = [("exam_sessions", "InnoDB"), ("exam_events", "InnoDB")]
-        cursor.fetchone.side_effect = [("PRI", "auto_increment"), ("InnoDB",), ("server", "schema"), (None,)]
+        cursor.fetchone.side_effect = [("PRI", "auto_increment"), ("InnoDB",), ("server", "schema"), (None, None)]
         cursor.lastrowid = 42
         cursor.execute.return_value = 1
         return connection

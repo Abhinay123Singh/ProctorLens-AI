@@ -82,7 +82,7 @@ Replace the placeholder URL with the Space's clone URL. The last command targets
 | Setting or signal | What to do |
 | --- | --- |
 | `PL_SOURCE_REVISION` | Use the 40-character published GitHub SHA corresponding to the source used in the image or archive. Review the exact source link before enabling camera access. |
-| `PL_WEBRTC_ICE_SERVERS` | Optional JSON array of ICE servers. Anything supplied in the ICE list is visible to browsers. Use short-lived credentials and approved STUN/TURN URLs. Omit this setting when using the supported Cloudflare provider path. |
+| `PL_WEBRTC_ICE_SERVERS` | Optional JSON array of ICE servers. Anything supplied in the ICE list is visible to browsers. Use short-lived credentials and approved STUN/TURN URLs. Omit this setting when using the supported Cloudflare provider path. A hosted STUN-only or empty override is rejected when Cloudflare TURN settings are present. |
 | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | Supply both through platform secrets to request short-lived TURN credentials. The configured provider must issue usable TURN servers before camera startup. Leave the explicit ICE list unset. Use `[]` for loopback tests only. |
 | `PL_CLOUD_PHONE_INTERVAL_SECONDS` | Optional 0.3–2.0 second sampling interval. Start at the default of 0.3. A larger value lowers YOLO load and can miss short phone appearances. |
 | Native model loader error | Check the system packages and run `ldd -r` against the installed MediaPipe library. See the [native diagnostic command](phase14b.md#verification-and-local-smoke-commands). |

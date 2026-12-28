@@ -239,6 +239,15 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(second["end_reason"], "Ended by user")
         self.assertNotEqual(first["session_id"], second["session_id"])
 
+    def test_desktop_calibration_can_finalize_and_synchronize(self):
+        from database import queued_status
+
+        report, db = self.simulate_combined_session(keys=(ord("c"), ord("q")))
+        self.assertEqual(report["end_reason"], "Ended by user")
+        self.assertTrue(report["calibration_attempts"])
+        self.assertEqual(queued_status(self.root)[report["session_id"]]["mysql_status"], "saved")
+        db.finish_session.assert_called_once()
+
     def test_desktop_window_exception_releases_camera_and_lock(self):
         from services.monitor import busy
 
@@ -277,7 +286,7 @@ class EvidenceTests(unittest.TestCase):
         db.__enter__.return_value = db
         db.create_session.return_value = 17
         db.identity.return_value = "synthetic/mysql"
-        db.cursor.fetchone.return_value = (None,)
+        db.cursor.fetchone.return_value = (None, None)
         hands = MagicMock()
         hands.detect_hands.side_effect = lambda image, stamp: (image, [])
         vision = MagicMock()

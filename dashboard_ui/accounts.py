@@ -119,12 +119,17 @@ def settings(token,u,users, *, root=None):
 
     if not isinstance(root, InstitutionStore):
         from collections import Counter
-        from database import configured, queued_status, retry
+        import os
+        from database import configured, requested, queued_status, retry
 
         st.subheader("Workstation MySQL mirror")
         statuses = Counter(item["mysql_status"] for item in queued_status(root).values())
         st.caption(f'{statuses["saved"]} synchronized · {statuses["pending"]} pending · {statuses["failed"]} failed')
-        if st.button("Retry saved reports", disabled=not configured() or not (statuses["pending"] or statuses["failed"])):
+        application_account = configured() and os.getenv("PL_DB_USER", "").casefold() != "root"
+        if not application_account:
+            st.info("Configure a complete, dedicated MySQL application account in the dashboard process environment."
+                    if requested() else "MySQL is disabled. Examination reports are saved locally.")
+        if st.button("Retry saved reports", disabled=not application_account or not (statuses["pending"] or statuses["failed"])):
             with api.authorized(root, token, api.ADMIN):
                 pass
             results = Counter(retry(root).values())
