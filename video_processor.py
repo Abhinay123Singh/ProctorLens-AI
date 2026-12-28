@@ -194,6 +194,7 @@ class ExamVideoProcessor:
             return
         self.request_stop(reason, interrupted=interrupted)
         self.end_reason, interrupted = self.stop_request
+        logger.info("Browser trial ended: %s (first frame received=%s)", self.end_reason, self.started)
         try:
             if self.started:
                 self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted)

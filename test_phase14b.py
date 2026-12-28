@@ -297,6 +297,29 @@ class CloudConfigurationTests(unittest.TestCase):
         self.assertTrue(any(button.label == "Start browser examination" and button.disabled
                             for button in app.button))
 
+    def test_alternate_route_prefers_existing_tls_443_and_keeps_primary_configuration(self):
+        from aiortc.rtcicetransport import connection_kwargs
+        from streamlit_webrtc.config import compile_rtc_configuration
+
+        servers = [{"urls": ["stun:relay.example.test:3478", "turn:relay.example.test:80",
+                             "turn:relay.example.test:443?transport=tcp",
+                             "turns:relay.example.test:443?transport=tcp"],
+                    "username": "trial", "credential": "temporary-password"}]
+        config = {"iceServers": servers}
+        alternate = browser_monitor.alternate_relay_configuration(config)
+        primary = connection_kwargs(compile_rtc_configuration(config).iceServers)
+        fallback = connection_kwargs(compile_rtc_configuration(alternate).iceServers)
+        self.assertEqual(primary["turn_server"], ("relay.example.test", 80))
+        self.assertEqual(fallback["turn_server"], ("relay.example.test", 443))
+        self.assertEqual(fallback["turn_transport"], "tcp")
+        self.assertTrue(fallback["turn_ssl"])
+        self.assertEqual(fallback["turn_username"], primary["turn_username"])
+        self.assertEqual(fallback["turn_password"], primary["turn_password"])
+        self.assertCountEqual([url for server in alternate["iceServers"] for url in browser_monitor.ice_urls(server)],
+                              servers[0]["urls"])
+        with self.assertRaisesRegex(ValueError, "No alternate TCP/TLS TURN route"):
+            browser_monitor.alternate_relay_configuration({"iceServers": [dict(servers[0], urls="turn:relay.example.test:80")]})
+
     def test_cloud_start_provisioning_failure_is_safe_and_can_retry(self):
         from streamlit.testing.v1 import AppTest
         from dashboard_ui.theme import ROOT

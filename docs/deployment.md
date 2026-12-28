@@ -7,20 +7,21 @@ Use `cloud/app.py` for public deployments. The institutional dashboard is a sepa
 1. Publish the reviewed `feature/cloud-webcam` revision to the GitHub repository. Keep the stable branch and release separate.
 2. Sign in as the Community Cloud app owner. Confirm the repository is `Abhinay123Singh/ProctorLens-AI`, branch is `feature/cloud-webcam`, and entry point is `cloud/app.py`. Select Python **3.12** for a new deployment. If changing an existing Python version requires a new instance, follow the platform's migration instructions and retain the current deployment until the replacement is verified.
 3. Confirm that the build uses the requirements next to the entry point and the root `packages.txt`. The Debian list includes the EGL and GLES dependencies required by MediaPipe's CPU Tasks library. The app uses the platform's assigned listener and keeps CORS and XSRF protection enabled.
-4. In the existing app’s **App settings → Secrets**, save these two top-level TOML strings with the ID and secret of a Cloudflare Realtime TURN key.
+4. In the existing app’s **App settings → Secrets**, preserve the working Metered TURN configuration. If the app uses `PL_WEBRTC_ICE_SERVERS`, keep the current JSON list, endpoints and scoped credentials. If it already uses Metered's server-side credential lookup, keep these settings instead.
 
    ```toml
-   CLOUDFLARE_TURN_KEY_ID = "<Realtime TURN key ID>"
-   CLOUDFLARE_TURN_KEY_API_TOKEN = "<secret from the same Realtime TURN key>"
+   PL_TURN_PROVIDER = "metered"
+   METERED_TURN_DOMAIN = "<existing app>.metered.live"
+   METERED_TURN_CREDENTIAL_API_KEY = "<existing scoped lookup key>"
    ```
 
-   Remove `PL_WEBRTC_ICE_SERVERS` so it cannot override the provider. Leave `PL_SOURCE_REVISION` unset for a normal Git checkout. For an archive without Git metadata, use the exact published commit represented by the archive. The [Cloudflare credential guide](https://developers.cloudflare.com/realtime/turn/generate-credentials/) describes the different account and TURN key values.
+   Use an explicit ICE list or server-side lookup, as configured on the existing app. Leave `PL_SOURCE_REVISION` unset for a normal Git checkout. For an archive without Git metadata, use the exact published commit represented by the archive. If the app is already configured for Cloudflare, preserve that configuration and its current credentials. No additional provider is required.
 5. Confirm **Sharing** is set to **This app is public and searchable**. Community Cloud redeploys when the branch is pushed. Use **Manage app → menu → Reboot app** if the instance still shows the prior revision after redeployment or has stale secrets. In a new tab, verify the full SHA in **Corresponding source revision** matches the published commit and the source link targets that SHA. Check **Manage app** logs if build or startup fails. [Streamlit app management](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
 6. Open the [application URL](https://proctorlens-ai.streamlit.app/) and `/_stcore/health` from a signed-out browser as well. If they redirect to Streamlit sign-in, recheck app access from the owner’s workspace. Run a browser trial to verify the media path.
 
-### Cloudflare TURN verification
+### Camera relay verification
 
-The app resolves and validates ICE servers when the user consents and starts a trial. The pinned provider helper requests a two-hour credential lifetime and caches the response for up to one hour. Both peers use that trial’s configuration. The server uses Cloudflare TURN over TLS on TCP 443 when the provider offers it, and the browser can also try the other returned URLs. Private app logs report whether credential setup succeeded. [Cloudflare TURN transports](https://developers.cloudflare.com/realtime/turn/)
+The app resolves and validates ICE servers when the user consents and starts a trial. Both peers use that trial’s configuration. The server uses the first supported TURN endpoint, preserving the existing Metered endpoint order. If the camera light turns on but WebRTC times out, start a new trial and select **Try alternate TCP/TLS camera relay**. The server prefers another configured endpoint using the same credential, favoring port 443 and TLS. The camera UI indicates whether TURN is configured. Logs report signalling state, playing state and track presence without printing ICE addresses or credentials.
 
 To check an authorized relay independently, use the operator’s server-side credential generation test and the relay-only browser test in the Cloudflare guide. Verify that issuance succeeds, a relay candidate is gathered, and a live app trial on a restrictive network selects a relay candidate pair and receives frames. Open `chrome://webrtc-internals` or `edge://webrtc-internals` before the trial and inspect the selected pair’s local and remote candidate types. Keep only the candidate types and outcome in the test record. [Cloudflare relay-only check](https://developers.cloudflare.com/realtime/turn/generate-credentials/#check-that-turn-works)
 

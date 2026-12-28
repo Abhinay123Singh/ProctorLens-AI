@@ -37,6 +37,44 @@ def has_turn(servers):
     return any(url.startswith(("turn:", "turns:")) for server in servers for url in ice_urls(server))
 
 
+def alternate_relay_configuration(config):
+    """Prefer another configured TCP/TLS endpoint using the same relay credential."""
+    from aiortc.rtcicetransport import connection_kwargs
+    from streamlit_webrtc.config import compile_ice_servers
+
+    primary = None
+    alternatives = []
+    for server in config["iceServers"]:
+        for url in ice_urls(server):
+            if not url.startswith(("turn:", "turns:")):
+                continue
+            try:
+                relay = connection_kwargs(compile_ice_servers([dict(server, urls=url)]))
+            except ValueError:
+                continue
+            if "turn_server" not in relay:
+                continue
+            if primary is None:
+                primary = relay
+            elif (relay != primary and relay["turn_transport"] == "tcp"
+                  and relay["turn_username"] == primary["turn_username"]
+                  and relay["turn_password"] == primary["turn_password"]):
+                alternatives.append((server, url, relay))
+    if not alternatives:
+        raise ValueError("No alternate TCP/TLS TURN route is configured. Check the existing relay endpoints in the app settings.")
+    selected, url, _ = min(alternatives, key=lambda item: (
+        item[2]["turn_server"][1] != 443, not item[2]["turn_ssl"]))
+    ordered = [dict(selected, urls=url)]
+    for server in config["iceServers"]:
+        if server is not selected:
+            ordered.append(server)
+            continue
+        remaining = [address for address in ice_urls(server) if address != url]
+        if remaining:
+            ordered.append(dict(server, urls=remaining))
+    return {"iceServers": ordered}
+
+
 def validate_ice_servers(servers):
     if not isinstance(servers, list):
         raise ValueError
@@ -150,9 +188,15 @@ class BrowserTransport:
         self.idle_since = None
         self.stop_sent_at = None
         self.confirmed = False
+        self.last_connection_state = None
 
     def observe(self, context):
         self.context = context
+        state = (context.state.signalling, context.state.playing,
+                 context.input_video_track is not None, context.output_video_track is not None)
+        if state != self.last_connection_state:
+            logger.info("WebRTC signalling=%s playing=%s input_track=%s output_track=%s", *state)
+            self.last_connection_state = state
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
@@ -257,9 +301,15 @@ def render(*, cloud=False):
                  "You can recalibrate after the cooldown.")
         consent = st.checkbox("I consent to live webcam processing for this synthetic trial.")
         minutes = st.number_input("Examination duration (minutes)", min_value=1, max_value=10, value=3)
+        alternate_relay = cloud and st.checkbox("Try alternate TCP/TLS camera relay",
+                                               help="Use another configured route if the normal connection timed out. Uses the existing relay credential.")
         if st.button("Start browser examination", type="primary", disabled=not consent):
             try:
                 config = rtc_configuration(cloud=cloud)
+                if alternate_relay:
+                    config = alternate_relay_configuration(config)
+                    logger.info("Browser camera using an alternate configured TCP/TLS TURN route")
+                logger.info("Browser camera ICE configuration: TURN configured=%s", has_turn(config["iceServers"]))
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
                         ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True)
@@ -273,7 +323,7 @@ def render(*, cloud=False):
 
     transport = st.session_state.browser_transport
     config = st.session_state.browser_rtc_config
-    st.caption("Camera network configuration: " + ("TURN relay available" if has_turn(config["iceServers"])
+    st.caption("Camera network configuration: " + ("TURN relay configured" if has_turn(config["iceServers"])
                else "Direct connection / STUN only") + ". The selected connection path depends on the network.")
 
     def reset():
