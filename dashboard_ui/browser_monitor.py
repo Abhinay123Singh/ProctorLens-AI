@@ -147,14 +147,12 @@ class BrowserTransport:
     def __init__(self):
         self.context = None
         self.seen_active = False
-        self.seen_playing = False
         self.idle_since = None
         self.stop_sent_at = None
         self.confirmed = False
 
     def observe(self, context):
         self.context = context
-        self.seen_playing |= context.state.playing
         if context.state.playing or context.state.signalling:
             self.seen_active = True
             self.idle_since = None
@@ -164,9 +162,10 @@ class BrowserTransport:
     def on_change(self, processor):
         if self.context is None:
             return
+        previous_idle = self.idle_since
         self.observe(self.context)
-        if self.idle_since is not None and self.seen_playing:
-            processor.request_stop("Browser camera disconnected", interrupted=True)
+        if self.idle_since is not None and previous_idle is None and self.seen_active:
+            processor.connection_lost()
 
     def request_shutdown(self):
         if self.stop_sent_at is None:
@@ -214,7 +213,8 @@ def completion(status, transport, *, can_reset_setup=False):
         st.error(status["error"])
     if status["end_reason"]:
         st.write(f"Completion reason — {status['end_reason']}")
-    if status["end_reason"] == "Camera permission or connection timed out":
+    if not status["started"] and status["end_reason"] in (
+            "Camera permission or connection timed out", "Camera disconnected before the first frame"):
         st.info("Allow camera access in your browser’s site settings and check that a camera is connected "
                 "and available. If permission was granted but the preview stayed blank, check your network "
                 "or ask the deployment operator to check the camera relay.")
@@ -239,6 +239,7 @@ def render(*, cloud=False):
     brand()
     st.header("Browser webcam trial")
     st.write("Synthetic Candidate · Browser test workspace")
+    st.caption("This trial analyzes your live camera separately from dashboard simulations. Download its report here.")
     if st.context.is_embedded:
         st.info("Open the webcam trial directly in a browser tab to grant camera access.")
         return
@@ -261,7 +262,7 @@ def render(*, cloud=False):
                 config = rtc_configuration(cloud=cloud)
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
-                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud)
+                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True)
                     st.session_state.browser_transport = BrowserTransport()
                     st.session_state.browser_rtc_config = config
             except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
@@ -272,6 +273,8 @@ def render(*, cloud=False):
 
     transport = st.session_state.browser_transport
     config = st.session_state.browser_rtc_config
+    st.caption("Camera network configuration: " + ("TURN relay available" if has_turn(config["iceServers"])
+               else "Direct connection / STUN only") + ". The selected connection path depends on the network.")
 
     def reset():
         del st.session_state.browser_processor
@@ -312,16 +315,21 @@ def render(*, cloud=False):
                     processor.request_calibration()
                 if stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
+                if status["reconnecting"] and transport.idle_without_tracks():
+                    st.warning(f"Camera disconnected. Select Start camera to retry within the current trial "
+                               f"({status['recovery_seconds']}s left).")
                 if not status["started"]:
                     if transport.context and (transport.context.state.signalling or transport.context.state.playing):
-                        st.info("Connecting camera. The examination starts after the first valid frame.")
+                        st.info(f"Connecting camera. Waiting for the first valid frame "
+                                f"({status['recovery_seconds']}s left). The exam timer has not started.")
                     else:
                         st.info("Select Start camera in the video area and allow camera access when prompted.")
                     if cloud and not has_turn(config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")
-                elif status["frame_stalled"]:
-                    st.warning("Camera frames stopped arriving. Waiting briefly for the connection to recover.")
+                elif status["reconnecting"] or status["frame_stalled"]:
+                    st.warning(f"Camera frames stopped arriving. Waiting for the connection to recover "
+                               f"({status['recovery_seconds']}s left). The examination timer continues.")
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -333,7 +341,7 @@ def render(*, cloud=False):
                     st.warning(status["calibration_message"])
                 else:
                     st.caption("Select Calibrate and look at the center with eyes open for ten seconds.")
-                if status["started"] and not status["frame_stalled"]:
+                if status["started"] and not (status["reconnecting"] or status["frame_stalled"]):
                     fps = status["processed_fps"]
                     st.caption("Camera connected · Monitoring" + (f" · {fps:.1f} processed FPS" if fps is not None else ""))
         status = processor.status()

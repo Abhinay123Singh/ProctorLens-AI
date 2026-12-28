@@ -173,6 +173,52 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertEqual(summary["end_reason"], "Camera frame unavailable")
         self.assertEqual(summary["frame_gaps"], 1)
 
+    def test_startup_disconnect_can_retry_without_claiming_a_session(self):
+        processor = self.processor()
+        processor.reconnect = True
+        processor.on_ended()
+        self.assertTrue(processor.status()["reconnecting"])
+        self.assertFalse(processor.status()["started"])
+        self.assertFalse(processor.status()["stopping"])
+        processor.recv(self.frame())
+        self.assertTrue(processor.status()["started"])
+        self.assertFalse(processor.status()["reconnecting"])
+
+    def test_late_first_frame_cannot_admit_an_expired_trial(self):
+        processor = self.processor()
+        processor.reconnect = True
+        processor.on_ended()
+        with processor.lock:
+            processor.created -= 46
+        processor.recv(self.frame())
+        status = processor.status()
+        self.assertTrue(status["ended"])
+        self.assertFalse(status["started"])
+        self.assertIsNone(status["summary"])
+        self.assertEqual(status["end_reason"], "Camera disconnected before the first frame")
+
+    def test_reconnect_keeps_the_exam_and_releases_after_a_bounded_outage(self):
+        processor = self.processor()
+        processor.reconnect = True
+        processor.recv(self.frame())
+        analytics = processor.pipeline.analytics
+        self.assertTrue(processor.calibrate())
+        processor.on_ended()
+        self.assertFalse(processor.status()["can_calibrate"])
+        processor.recv(self.frame())
+        self.assertIs(processor.pipeline.analytics, analytics)
+        self.assertFalse(processor.status()["calibration_active"])
+        self.assertFalse(processor.status()["media_ended"])
+        processor.on_ended()
+        with processor.lock:
+            processor.last_frame -= 21
+        processor.wake.set()
+        self.assertTrue(processor.ended.wait(3))
+        summary = processor.status()["summary"]
+        self.assertEqual(summary["session_id"], analytics.session_id)
+        self.assertEqual(summary["end_reason"], "Browser camera disconnected")
+        self.assertEqual(summary["calibration_status"], "interrupted")
+
     def test_recovered_frame_gap_interrupts_calibration_without_restarting_the_exam(self):
         processor = self.processor()
         processor.recv(self.frame())
