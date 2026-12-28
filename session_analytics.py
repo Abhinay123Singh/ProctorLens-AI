@@ -202,7 +202,7 @@ class SessionAnalytics:
         spans = [interval(r) for r in records if number(r.get("duration")) is not None]
         pauses = [a for a in self.attempts if "end_s" in a and a["status"] != "blocked"]
         gaps = [r for r in records if r.get("event") == "Camera interruption"]
-        return dict(session_id=self.session_id, started_at=self.started_at,
+        return dict(session_id=self.session_id, started_at=self.started_at, completed_at=self.clock_at(duration),
                     time_basis="Seconds from session start (legacy time-only input: seconds from midnight)",
                     session_duration_s=duration, raw_event_count=len(records),
                     unique_episodes=len(episodes), duplicates_merged=len(records)-len(episodes),

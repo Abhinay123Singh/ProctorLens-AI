@@ -6,6 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const institutional = Boolean(process.env.PL_TEST_BROWSER_FIXTURE);
+const appUrl = process.env.PL_TEST_BROWSER_URL || 'http://127.0.0.1:8502';
+if (!['127.0.0.1', 'localhost'].includes(new URL(appUrl).hostname)) {
+    throw Error('Generated-camera checks require a loopback workspace');
+}
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'proctorlens-fake-camera-'));
 const chrome = spawn(process.env.PL_CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', [
     '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
@@ -66,18 +71,19 @@ async function verifyShutdown(trackCount, peerCount) {
         return state.tracks.length >= trackCount && state.peers.length >= peerCount &&
             state.tracks.every(s => s === 'ended') && state.peers.every(s => s === 'closed');
     }, 15000);
+    const completion = institutional ? 'Examination report saved for authorized reviewers' : 'Download JSON report';
     await until('acknowledged shutdown and report', async () =>
-        await evaluate("document.body.innerText.includes('Camera stopped') && document.body.innerText.includes('Download JSON report')"));
-    await until('new trial enabled', () => enabled('New browser trial'));
+        await evaluate(`document.body.innerText.includes('Camera stopped') && document.body.innerText.includes(${JSON.stringify(completion)})`));
+    await until('return enabled', () => enabled(institutional ? 'Return to my examinations' : 'New browser trial'));
     console.log('PASS: local media tracks ended, peer connections closed, report available', await media());
 }
 
 async function openTrial() {
-    await until('consent screen', () => evaluate("!!document.querySelector('input[type=checkbox]') && !!document.querySelector('[data-testid=stNumberInput] input') && !!" + button('Start browser examination')));
+    await until('consent screen', () => evaluate("!!document.querySelector('input[type=checkbox]') && !!" + button('Start browser examination')));
     assert.equal(await enabled('Start browser examination'), false);
     // Use a one-minute trial to exercise the genuine automatic deadline.
     const numberInput = "document.querySelector('[data-testid=stNumberInput]')";
-    const current = await evaluate(numberInput + ".querySelector('input').value");
+    const current = institutional ? 1 : await evaluate(numberInput + ".querySelector('input').value");
     for (let duration = Number(current); duration > 1; duration--) {
         await evaluate(numberInput + ".querySelector('button').click()");
         await until('duration decreased', () => evaluate(numberInput + ".querySelector('input').value === " + JSON.stringify(String(duration - 1))), 10000);
@@ -104,6 +110,44 @@ async function startTrial() {
     return state;
 }
 
+async function annotatedFrames() {
+    return evaluate(`Array.from(document.querySelectorAll('iframe')).map(f => {
+        try {
+            const video = f.contentDocument.querySelector('video');
+            return video?.videoWidth === 1120 ? video.getVideoPlaybackQuality().totalVideoFrames : 0;
+        } catch { return 0; }
+    }).find(count => count > 0) || 0`);
+}
+
+async function icePath() {
+    return evaluate(`(async () => {
+        const peers = window.__plMedia.peers;
+        const stats = await peers.at(-1).getStats();
+        const transport = Array.from(stats.values()).find(row => row.type === 'transport' && row.selectedCandidatePairId);
+        const pair = transport && stats.get(transport.selectedCandidatePairId);
+        if (!pair) return null;
+        const local = stats.get(pair.localCandidateId);
+        const remote = stats.get(pair.remoteCandidateId);
+        return {local: local?.candidateType, remote: remote?.candidateType,
+                protocol: local?.relayProtocol || local?.protocol};
+    })()`);
+}
+
+async function checkFrameGap() {
+    await evaluate(`(async () => {
+        const media = window.__plMedia;
+        media.sender = media.peers.at(-1).getSenders().find(sender => sender.track?.kind === 'video');
+        media.heldTrack = media.sender.track;
+        await media.sender.replaceTrack(null);
+    })()`);
+    await until('missing frames are visible', () => evaluate("document.body.innerText.includes('Camera frames stopped arriving')"), 8000);
+    await evaluate('window.__plMedia.sender.replaceTrack(window.__plMedia.heldTrack)');
+    const recovered = await annotatedFrames();
+    await until('camera recovers on the same peer', async () => (await annotatedFrames()) > recovered + 5 &&
+        await evaluate("!document.body.innerText.includes('Camera frames stopped arriving')"), 8000);
+    console.log('PASS: temporary frame gap was shown and recovered on the same camera peer');
+}
+
 async function checkCameraStartupFailure(name, message) {
     await evaluate('window.__plMedia.startupError = ' + JSON.stringify({ name, message }));
     await openTrial();
@@ -123,6 +167,21 @@ async function checkCameraStartupFailure(name, message) {
     console.log(`PASS: ${name} leaves no report, live camera track or SDP offer and permits a retry`);
 }
 
+async function signIn() {
+    const fixture = JSON.parse(fs.readFileSync(process.env.PL_TEST_BROWSER_FIXTURE, 'utf8').replace(/^\uFEFF/, ''));
+    const put = (index, value) => evaluate(`(() => {
+        const input = document.querySelectorAll('[data-testid=stTextInput] input')[${index}];
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+        input.dispatchEvent(new Event('input', {bubbles: true}));
+        input.dispatchEvent(new Event('change', {bubbles: true}));
+    })()`);
+    await until('login form', () => evaluate("document.querySelectorAll('[data-testid=stTextInput] input').length === 2"));
+    await put(0, fixture.email);
+    await put(1, fixture.password);
+    await click('Sign in');
+    await until('candidate workspace', () => evaluate("document.body.innerText.includes('My examinations')"));
+}
+
 async function run() {
     const portFile = path.join(profile, 'DevToolsActivePort');
     await until('Chrome debug port', () => fs.existsSync(portFile));
@@ -135,10 +194,11 @@ async function run() {
         if (process.env.PL_BROWSER_TEST_DEBUG === '1' && msg.method === 'Runtime.consoleAPICalled') {
             const args = msg.params.args;
             const label = args[0]?.value;
-            if (label === 'connectionstatechange' || label === 'set component value' ||
-                label === 'Receive answer SDP' || label === 'RTCConfiguration:' ||
-                ['warning', 'error'].includes(msg.params.type)) {
-                console.log('Chrome:', label, args[1]?.value || '');
+            if (label === 'connectionstatechange') {
+                const state = args[1]?.value;
+                if (['new', 'connecting', 'connected', 'disconnected', 'failed', 'closed'].includes(state)) {
+                    console.log('Browser peer connection:', state);
+                }
             }
         }
         if (!pending.has(msg.id)) return;
@@ -170,9 +230,10 @@ async function run() {
             }
         } catch {}
     })()` });
-    await cdp('Page.navigate', { url: 'http://127.0.0.1:8502' });
+    await cdp('Page.navigate', { url: appUrl });
     await until('media instrumentation', () => evaluate("Boolean(window.__plMedia)"), 15000);
-    if (process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
+    if (institutional) await signIn();
+    if (!institutional && process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
         await checkCameraStartupFailure('NotAllowedError', 'Test permission denied');
         await checkCameraStartupFailure('NotFoundError', 'Test camera missing');
         await evaluate('delete window.__plMedia.startupError');
@@ -184,6 +245,7 @@ async function run() {
     const first = await startTrial();
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
+    console.log('Selected ICE path (candidate types and protocol only)', await icePath());
     if (process.env.PL_BROWSER_TEST_DISCONNECT_ONLY === '1') {
         await clickCameraControl('Stop camera');
         await verifyShutdown(first.tracks.length, first.peers.length);
@@ -193,9 +255,23 @@ async function run() {
     }
     await click('Calibrate');
     await until('calibration pauses countdown', () => evaluate("document.body.innerText.includes('Remaining (paused)')"));
+    const duringCalibration = await annotatedFrames();
+    await until('annotated video advances during calibration', async () => (await annotatedFrames()) > duringCalibration + 5, 8000);
     await until('calibration concludes and countdown resumes', () => evaluate("document.body.innerText.includes('Failed: too few valid samples') && !document.body.innerText.includes('Remaining (paused)')"), 20000);
+    const afterCalibration = await annotatedFrames();
+    await until('annotated video advances after calibration', async () => (await annotatedFrames()) > afterCalibration + 5, 8000);
+    if (process.env.PL_BROWSER_TEST_FRAME_GAP === '1') await checkFrameGap();
+    const continued = await media();
+    assert.deepEqual(continued, first, 'calibration must preserve the browser camera track and peer');
+    if (institutional) await sleep(12000);
     await click('Stop Examination');
     await verifyShutdown(first.tracks.length, first.peers.length);
+    if (institutional) {
+        await click('Return to my examinations');
+        await until('assignment completed', () => evaluate("document.body.innerText.includes('No examinations are available to start')"));
+        console.log('PASS: authenticated browser examination, calibration, durable completion and camera cleanup');
+        return;
+    }
     await click('New browser trial');
     const second = await startTrial();
     assert.equal(second.tracks.length, first.tracks.length + 1);
