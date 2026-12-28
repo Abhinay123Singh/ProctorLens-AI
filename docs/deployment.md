@@ -17,6 +17,8 @@ See [Community Cloud dependencies](https://docs.streamlit.io/deploy/streamlit-co
 
 Keep the previously working `PL_WEBRTC_ICE_SERVERS` if the owner has configured a Metered relay there. The browser receives this list, so use a scoped relay username and password. Maintain the existing working URL order, including Metered UDP port 80 when it is the known working server path. The browser can consider all supplied endpoints, and aiortc uses the first TURN URL it supports.
 
+If the camera light turns on but WebRTC times out, restart the trial and select **Try alternate TCP/TLS camera relay**. This makes the server try an alternate endpoint from the existing credential's ICE list, preferring port 443 and TLS. The default connection keeps the configured endpoint order. If an alternate route is unavailable, verify the existing Metered endpoint list and relay allocation rather than adding a new provider. The camera UI indicates whether TURN is configured, and the Streamlit log reports signalling, playing and track presence without logging ICE credentials or addresses.
+
 For an existing Metered credential using server-side lookup, set these entries in **Secrets** and leave the explicit ICE override unset. The server retrieves the credential's ICE list without disclosing the lookup key. Rotate expiring credentials ahead of time and allow provider propagation before a trial. Leave enough credential lifetime for the entire trial. [Metered quickstart](https://www.metered.ca/docs/turn-server-service/quickstart/) · [Metered rotation guide](https://www.metered.ca/docs/turnserver-guides/rotating-turn-credentials/)
 
 ```toml

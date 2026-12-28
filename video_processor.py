@@ -19,6 +19,8 @@ _browser_capacity = BoundedSemaphore(1)
 logger = logging.getLogger(__name__)
 FRAME_GAP_SECONDS = 2
 FRAME_TIMEOUT_SECONDS = 10
+FIRST_FRAME_TIMEOUT_SECONDS = 45
+RECONNECT_TIMEOUT_SECONDS = 20
 
 
 class TrialBusyError(RuntimeError):
@@ -68,7 +70,7 @@ class ExamVideoProcessor:
     Callbacks never access Streamlit. Institutional runs use a server-bound grant.
     """
 
-    def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None, institutional=None):
+    def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None, institutional=None, reconnect=False):
         if consent is not True:
             raise PermissionError("Camera consent is required.")
         if institutional is not None and not cloud:
@@ -82,6 +84,8 @@ class ExamVideoProcessor:
         self.ended = Event()
         self.stopping = Event()
         self.media_ended = Event()
+        self.reconnect = reconnect and institutional is None
+        self.connection_lost_at = None
         self.wake = Event()
         self.stop_request = None
         self.calibration_requested = False
@@ -158,18 +162,15 @@ class ExamVideoProcessor:
                 now = time.monotonic()
                 if self.stopping.is_set():
                     self._finish(*self.stop_request, now=now)
-                elif not self.started:
-                    if now - self.created >= 45:
-                        self._finish("Camera permission or connection timed out", now=now)
-                elif self.pipeline.remaining(now) == 0:
-                    self._finish("Time limit reached", now=now)
-                elif self.last_frame is not None and now - self.last_frame >= FRAME_TIMEOUT_SECONDS:
-                    self._finish("Camera frame unavailable", interrupted=True, now=now)
-                elif self.institutional and now >= self.next_access_check:
-                    self.next_access_check = now + 15
-                    check_access = True
                 else:
-                    self._publish(now)
+                    reason = self._deadline_reason(now)
+                    if reason:
+                        self._finish(reason, interrupted=self.started and reason != "Time limit reached", now=now)
+                    elif self.started and self.institutional and now >= self.next_access_check:
+                        self.next_access_check = now + 15
+                        check_access = True
+                    else:
+                        self._publish(now)
             if check_access:
                 # Database retry and connection timeouts must not block frame callbacks.
                 try:
@@ -177,6 +178,23 @@ class ExamVideoProcessor:
                 except Exception as error:
                     logger.warning("Institutional examination access check failed (%s)", type(error).__name__)
                     self.request_stop("Institutional examination access interrupted")
+
+    def _deadline_reason(self, now):
+        lost = self.connection_lost_at
+        if not self.started:
+            if now - self.created >= FIRST_FRAME_TIMEOUT_SECONDS:
+                return ("Camera disconnected before the first frame" if lost is not None
+                        else "Camera permission or connection timed out")
+            return None
+        gap = now - self.last_frame if self.last_frame is not None else 0
+        if self.reconnect and (lost is not None or gap >= FRAME_GAP_SECONDS):
+            self.pipeline.interrupt_calibration(now)
+        if self.pipeline.remaining(now) == 0:
+            return "Time limit reached"
+        timeout = RECONNECT_TIMEOUT_SECONDS if lost is not None else FRAME_TIMEOUT_SECONDS
+        if gap >= timeout:
+            return "Browser camera disconnected" if lost is not None else "Camera frame unavailable"
+        return None
 
     def request_stop(self, reason="Ended by user", *, interrupted=False):
         """Signal shutdown immediately without waiting for model inference."""
@@ -192,6 +210,7 @@ class ExamVideoProcessor:
             return
         self.request_stop(reason, interrupted=interrupted)
         self.end_reason, interrupted = self.stop_request
+        logger.info("Browser trial ended: %s (first frame received=%s)", self.end_reason, self.started)
         try:
             if self.started:
                 self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted)
@@ -229,12 +248,24 @@ class ExamVideoProcessor:
 
     def on_ended(self):
         self.media_ended.set()
-        self.request_stop("Browser camera disconnected", interrupted=True)
+        self.connection_lost()
+
+    def connection_lost(self):
+        if not self.reconnect:
+            self.request_stop("Browser camera disconnected", interrupted=True)
+            return
+        with self.control_lock:
+            if not self.stopping.is_set() and self.connection_lost_at is None:
+                self.connection_lost_at = time.monotonic()
+                self.calibration_requested = False
+                logger.info("Browser camera disconnected. Waiting for frames within the existing deadline.")
+        self.wake.set()
 
     def request_calibration(self):
         """Queue a UI request; the next frame owns the calibration boundary."""
         with self.control_lock:
-            if self.stopping.is_set() or not self._published["can_calibrate"] or self.calibration_requested:
+            if (self.stopping.is_set() or self.connection_lost_at is not None
+                    or not self._published["can_calibrate"] or self.calibration_requested):
                 return False
             self.calibration_requested = True
             return True
@@ -277,12 +308,20 @@ class ExamVideoProcessor:
         # MediaPipe or the final pending YOLO job to finish.
         with self.control_lock:
             last_frame = self._published["last_frame"]
-            stalled = last_frame is not None and time.monotonic() - last_frame >= FRAME_GAP_SECONDS
+            now = time.monotonic()
+            stalled = last_frame is not None and now - last_frame >= FRAME_GAP_SECONDS
+            reconnecting = self.connection_lost_at is not None
+            deadline = self.created + FIRST_FRAME_TIMEOUT_SECONDS
+            if last_frame is not None:
+                timeout = RECONNECT_TIMEOUT_SECONDS if reconnecting else FRAME_TIMEOUT_SECONDS
+                deadline = last_frame + timeout
             return dict(self._published, stopping=self.stopping.is_set(),
                         media_ended=self.media_ended.is_set(),
                         calibration_pending=self.calibration_requested,
                         frame_stalled=stalled,
-                        can_calibrate=self._published["can_calibrate"] and not stalled)
+                        reconnecting=reconnecting,
+                        recovery_seconds=max(0, int(deadline - now)),
+                        can_calibrate=self._published["can_calibrate"] and not stalled and not reconnecting)
 
     def recv(self, frame):
         """Decode BGR, analyze one frame, and return the annotated preview."""
@@ -291,6 +330,10 @@ class ExamVideoProcessor:
             image = None
             if not self.stopping.is_set():
                 try:
+                    reason = self._deadline_reason(now)
+                    if reason:
+                        self._finish(reason, interrupted=self.started and reason != "Time limit reached", now=now)
+                        return self._preview(frame, None)
                     # Browser capture constraints are advisory. Bound the conversion and inference input.
                     if not (0 < frame.width <= 1920 and 0 < frame.height <= 1920
                             and frame.width * frame.height <= 1920 * 1080):
@@ -306,6 +349,7 @@ class ExamVideoProcessor:
                         else:
                             self.pipeline.start(False, snapshot=self.snapshot)
                         self.started = True
+                        logger.info("Browser examination admitted after the first decoded frame.")
                     now = time.monotonic()
                     if self.pipeline.remaining(now) == 0:
                         self._finish("Time limit reached", now=now)
@@ -313,11 +357,17 @@ class ExamVideoProcessor:
                         with self.control_lock:
                             calibrate = self.calibration_requested
                             self.calibration_requested = False
+                            lost = self.connection_lost_at
                         if calibrate:
                             self.pipeline.request_calibration(now)
-                        if self.last_frame is not None and now - self.last_frame >= FRAME_GAP_SECONDS:
+                        if lost is not None or (self.last_frame is not None and now - self.last_frame >= FRAME_GAP_SECONDS):
                             self.pipeline.interrupt_calibration(now)
                         image = self.pipeline.process(pixels)
+                        with self.control_lock:
+                            if lost is not None and self.connection_lost_at == lost:
+                                self.connection_lost_at = None
+                                self.media_ended.clear()
+                                logger.info("Decoded camera frames resumed in the existing trial.")
                         self.last_frame = time.monotonic()
                         if self.first_frame is None:
                             self.first_frame = self.last_frame

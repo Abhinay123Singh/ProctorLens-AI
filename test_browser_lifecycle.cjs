@@ -53,8 +53,8 @@ async function click(name) {
 
 async function clickCameraControl(label, timeout = 45000) {
     const control = `Array.from(document.querySelectorAll('iframe')).map(f=>{
-        try { return Array.from(f.contentDocument.querySelectorAll('button')).find(b=>b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase())} ||
-            b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase().replace(' camera', ''))}); }
+        try { return Array.from(f.contentDocument.querySelectorAll('button')).find(b=>!b.disabled && (b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase())} ||
+            b.textContent.trim().toLowerCase()===${JSON.stringify(label.toLowerCase().replace(' camera', ''))})); }
         catch { return null; }
     }).find(Boolean)`;
     await until(label, () => evaluate(`Boolean(${control})`), timeout);
@@ -246,6 +246,30 @@ async function run() {
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
     console.log('Selected ICE path (candidate types and protocol only)', await icePath());
+    if (process.env.PL_BROWSER_TEST_RECONNECT === '1') {
+        await sleep(2500);
+        const remaining = () => evaluate(String.raw`document.body.innerText.match(/Remaining\s+(\d{2}):(\d{2})/)?.slice(1)
+            .reduce((seconds, part) => seconds * 60 + Number(part), 0)`);
+        const before = await remaining();
+        assert.ok(before > 0 && before < 60);
+        await clickCameraControl('Stop camera');
+        await until('old connection releases and retry is available', async () => {
+            const state = await media();
+            return state.peers[0] === 'closed' && state.tracks[0] === 'ended' &&
+                await evaluate("document.body.innerText.includes('Select Start camera to retry')");
+        }, 8000);
+        await clickCameraControl('Start camera', 8000);
+        await until('replacement peer connects', async () => {
+            const state = await media();
+            return state.peers.length === 2 && state.peers[0] === 'closed' && state.peers[1] === 'connected'
+                && await enabled('Calibrate');
+        }, 17000);
+        assert.ok(await remaining() < before, 'recovery must keep the active exam clock');
+        await click('Stop Examination');
+        await verifyShutdown(2, 2);
+        console.log('PASS: replacement peer resumes an existing trial and preserves its timer and report');
+        return;
+    }
     if (process.env.PL_BROWSER_TEST_DISCONNECT_ONLY === '1') {
         await clickCameraControl('Stop camera');
         await verifyShutdown(first.tracks.length, first.peers.length);

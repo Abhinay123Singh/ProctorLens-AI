@@ -37,6 +37,44 @@ def has_turn(servers):
     return any(url.startswith(("turn:", "turns:")) for server in servers for url in ice_urls(server))
 
 
+def alternate_relay_configuration(config):
+    """Prefer another configured TCP/TLS endpoint using the same relay credential."""
+    from aiortc.rtcicetransport import connection_kwargs
+    from streamlit_webrtc.config import compile_ice_servers
+
+    primary = None
+    alternatives = []
+    for server in config["iceServers"]:
+        for url in ice_urls(server):
+            if not url.startswith(("turn:", "turns:")):
+                continue
+            try:
+                relay = connection_kwargs(compile_ice_servers([dict(server, urls=url)]))
+            except ValueError:
+                continue
+            if "turn_server" not in relay:
+                continue
+            if primary is None:
+                primary = relay
+            elif (relay != primary and relay["turn_transport"] == "tcp"
+                  and relay["turn_username"] == primary["turn_username"]
+                  and relay["turn_password"] == primary["turn_password"]):
+                alternatives.append((server, url, relay))
+    if not alternatives:
+        raise ValueError("No alternate TCP/TLS TURN route is configured. Check the existing relay endpoints in the app settings.")
+    selected, url, _ = min(alternatives, key=lambda item: (
+        item[2]["turn_server"][1] != 443, not item[2]["turn_ssl"]))
+    ordered = [dict(selected, urls=url)]
+    for server in config["iceServers"]:
+        if server is not selected:
+            ordered.append(server)
+            continue
+        remaining = [address for address in ice_urls(server) if address != url]
+        if remaining:
+            ordered.append(dict(server, urls=remaining))
+    return {"iceServers": ordered}
+
+
 def validate_ice_servers(servers):
     if not isinstance(servers, list):
         raise ValueError
@@ -167,9 +205,15 @@ class BrowserTransport:
         self.idle_since = None
         self.stop_sent_at = None
         self.confirmed = False
+        self.last_connection_state = None
 
     def observe(self, context):
         self.context = context
+        state = (context.state.signalling, context.state.playing,
+                 context.input_video_track is not None, context.output_video_track is not None)
+        if state != self.last_connection_state:
+            logger.info("WebRTC signalling=%s playing=%s input_track=%s output_track=%s", *state)
+            self.last_connection_state = state
         self.seen_playing |= context.state.playing
         if context.state.playing or context.state.signalling:
             self.seen_active = True
@@ -180,9 +224,13 @@ class BrowserTransport:
     def on_change(self, processor):
         if self.context is None:
             return
+        previous_idle = self.idle_since
         self.observe(self.context)
-        if self.idle_since is not None and self.seen_playing:
-            processor.request_stop("Browser camera disconnected", interrupted=True)
+        if self.idle_since is not None and previous_idle is None:
+            if processor.reconnect is True and self.seen_active:
+                processor.connection_lost()
+            elif self.seen_playing:
+                processor.request_stop("Browser camera disconnected", interrupted=True)
 
     def request_shutdown(self):
         if self.stop_sent_at is None:
@@ -230,7 +278,8 @@ def completion(status, transport, *, institutional=False, can_reset_setup=False)
         st.error(status["error"])
     if status["end_reason"]:
         st.write(f"Completion reason — {status['end_reason']}")
-    if status["end_reason"] == "Camera permission or connection timed out":
+    if not status["started"] and status["end_reason"] in (
+            "Camera permission or connection timed out", "Camera disconnected before the first frame"):
         st.info("Allow camera access in your browser’s site settings and check that a camera is connected "
                 "and available. If permission was granted but the preview stayed blank, check your network "
                 "or ask the deployment operator to check the camera relay.")
@@ -260,6 +309,7 @@ def render(*, cloud=False):
     brand()
     st.header("Browser webcam trial")
     st.write("Synthetic Candidate · Browser test workspace")
+    st.caption("This trial analyzes your live camera separately from dashboard simulations. Download its report here.")
     if st.context.is_embedded:
         st.info("Open the webcam trial directly in a browser tab to grant camera access.")
         return
@@ -277,12 +327,18 @@ def render(*, cloud=False):
                  "You can recalibrate after the cooldown.")
         consent = st.checkbox("I consent to live webcam processing for this synthetic trial.")
         minutes = st.number_input("Examination duration (minutes)", min_value=1, max_value=10, value=3)
+        alternate_relay = cloud and st.checkbox("Try alternate TCP/TLS camera relay",
+                                               help="Use another configured route if the normal connection timed out. Uses the existing relay credential.")
         if st.button("Start browser examination", type="primary", disabled=not consent):
             try:
                 config = rtc_configuration(cloud=cloud)
+                if alternate_relay:
+                    config = alternate_relay_configuration(config)
+                    logger.info("Browser camera using an alternate configured TCP/TLS TURN route")
+                logger.info("Browser camera ICE configuration: TURN configured=%s", has_turn(config["iceServers"]))
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
-                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud)
+                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True)
                     st.session_state.browser_transport = BrowserTransport()
                     st.session_state.browser_rtc_config = config
             except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
@@ -305,6 +361,9 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
     from services.institution_db import StorageUnavailable
 
     reset_label = "Return to my examinations" if institutional else "New browser trial"
+    if not institutional:
+        st.caption("Camera network configuration: " + ("TURN relay configured" if has_turn(config["iceServers"])
+                   else "Direct connection / STUN only") + ". The selected connection path depends on the network.")
 
     def retry_report(status):
         if institutional and status["storage_pending"] and st.button("Retry saving report", type="primary"):
@@ -353,16 +412,22 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
                     processor.request_calibration()
                 if stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
+                if status["reconnecting"] and transport.idle_without_tracks():
+                    st.warning(f"Camera disconnected. Select Start camera to retry within the current trial "
+                               f"({status['recovery_seconds']}s left).")
                 if not status["started"]:
                     if transport.context and (transport.context.state.signalling or transport.context.state.playing):
-                        st.info("Connecting camera. The examination starts after the first valid frame.")
+                        st.info(f"Connecting camera. Waiting for the first valid frame "
+                                f"({status['recovery_seconds']}s left). The exam timer has not started.")
                     else:
                         st.info("Select Start camera in the video area and allow camera access when prompted.")
                     if remote and not has_turn(config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")
-                elif status["frame_stalled"]:
-                    st.warning("Camera frames stopped arriving. Waiting briefly for the connection to recover.")
+                elif status["reconnecting"] or status["frame_stalled"]:
+                    st.warning(f"Camera frames stopped arriving. Waiting for the connection to recover "
+                               f"({status['recovery_seconds']}s left)." +
+                               (" The examination timer continues." if processor.reconnect else ""))
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -374,7 +439,7 @@ def render_active(processor, transport, config, reset, *, institutional=False, r
                     st.warning(status["calibration_message"])
                 else:
                     st.caption("Select Calibrate and look at the center with eyes open for ten seconds.")
-                if status["started"] and not status["frame_stalled"]:
+                if status["started"] and not (status["reconnecting"] or status["frame_stalled"]):
                     fps = status["processed_fps"]
                     st.caption("Camera connected · Monitoring" + (f" · {fps:.1f} processed FPS" if fps is not None else ""))
         status = processor.status()

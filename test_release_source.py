@@ -16,13 +16,15 @@ class ReleaseSourceTests(TestCase):
         self.root = Path(directory.name)
         self.revision = "a" * 40
 
-    def test_clean_checkout_and_mismatched_configuration(self):
+    def test_clean_checkout_takes_precedence_over_stale_archive_configuration(self):
         (self.root / ".git").mkdir()
         responses = [SimpleNamespace(stdout=self.revision + "\n"), SimpleNamespace(stdout="")]
         with patch("release_source.subprocess.run", side_effect=responses):
             self.assertEqual(source_revision(self.root), self.revision)
         with patch("release_source.subprocess.run", side_effect=responses):
-            self.assertIsNone(source_revision(self.root, "b" * 40))
+            self.assertEqual(source_revision(self.root, "b" * 40), self.revision)
+        with patch("release_source.subprocess.run", side_effect=responses):
+            self.assertEqual(source_revision(self.root, "feature/cloud-webcam"), self.revision)
 
     def test_dirty_checkout_never_claims_exact_source(self):
         (self.root / ".git").mkdir()
