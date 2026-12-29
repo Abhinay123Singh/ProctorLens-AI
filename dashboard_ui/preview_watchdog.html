@@ -47,12 +47,13 @@
       lastFrame = now;
     }
     if (video?.srcObject && video.srcObject !== stream) {
+      cancelFrameRequest();
       stream = video.srcObject;
       lastFrame = now;
       lastTime = video.currentTime;
       attempts = 0;
     }
-    const track = stream?.getVideoTracks()[0];
+    const track = stream?.getVideoTracks?.()[0];
     const bounds = frame?.getBoundingClientRect();
     if (!video || track?.readyState !== 'live' || track.muted || document.hidden ||
         bounds.bottom <= 0 || bounds.top >= window.innerHeight) {

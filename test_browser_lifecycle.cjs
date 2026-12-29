@@ -98,6 +98,7 @@ async function openTrial() {
     assert.equal(await enabled('Start browser examination'), false);
     // Use a one-minute trial to exercise the genuine automatic deadline.
     const numberInput = "document.querySelector('[data-testid=stNumberInput]')";
+    if (!institutional) await until('trial duration', () => evaluate(`!!${numberInput}?.querySelector('input')`));
     const current = institutional ? 1 : await evaluate(numberInput + ".querySelector('input').value");
     for (let duration = Number(current); duration > 1; duration--) {
         await evaluate(numberInput + ".querySelector('button').click()");
@@ -404,6 +405,11 @@ run().catch(async error => {
         try { console.error(await evaluate('document.body.innerText.slice(0,1500)')); } catch {}
         try { console.error(await evaluate("Array.from(document.querySelectorAll('iframe')).map(f=>{try{return f.contentDocument.body.innerText.slice(0,500)}catch{return f.title}})")); } catch {}
         try { console.error(await media()); } catch {}
+        try { console.error(await evaluate(`Array.from(document.querySelectorAll('iframe')).flatMap(frame => {
+            const video = frame.contentDocument?.querySelector('video');
+            return video ? [{width: video.videoWidth, height: video.videoHeight,
+                playing: !video.paused, frames: video.getVideoPlaybackQuality().totalVideoFrames}] : [];
+        })`)); } catch {}
         try {
             console.error(await evaluate(`(async () => {
                 const frame = document.querySelector('iframe[title*=webrtc]');

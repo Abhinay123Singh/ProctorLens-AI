@@ -158,6 +158,10 @@ st.write(len(config['iceServers']))
     def test_camera_bandwidth_constraints_disable_audio_and_validate_settings(self):
         with patch.object(browser_monitor, "setting", return_value=None):
             default = browser_monitor.camera_constraints()
+            fallback = browser_monitor.camera_constraints(reduced=True)
+        self.assertEqual(fallback["video"]["width"], {"ideal": 480, "max": 480})
+        self.assertEqual(fallback["video"]["height"], {"ideal": 360, "max": 360})
+        self.assertFalse(fallback["audio"])
         self.assertEqual(default["video"]["frameRate"], {"ideal": 12, "max": 15})
         self.assertFalse(default["audio"])
         with patch.object(browser_monitor, "setting", side_effect={"PL_WEBRTC_FPS": "10"}.get):
