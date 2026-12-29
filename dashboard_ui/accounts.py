@@ -8,6 +8,7 @@ import streamlit as st
 from services import portal as api, monitor
 from services.registry import DemoWorkspace
 from services.institution_db import InstitutionStore
+from .components import go
 from .theme import ROOT, brand, intro
 from . import navigation
 
@@ -23,17 +24,27 @@ def show_flash():
 def registration(token=None, *, root=None):
     root = ROOT if root is None else root
     version = st.session_state.get("registration",0)
-    with st.form(f"registration_{version}"):
-        name = st.text_input("Full name")
+    with st.form(f"registration_{version}", clear_on_submit=True):
+        name = st.text_input("Full name", max_chars=160, autocomplete="name")
         demo = isinstance(root, DemoWorkspace)
-        email = st.text_input("Candidate email", placeholder="learner@example.test" if demo else None)
-        cid = st.text_input("Candidate ID (leave blank to generate)") if token else ""
-        password = token_urlsafe(24) if demo else st.text_input("Candidate password",type="password",help="Use 12–256 characters.")
-        if st.form_submit_button("Create candidate",type="primary"):
+        email = st.text_input("Candidate email", max_chars=160,
+                              placeholder="learner@example.test" if demo else None, autocomplete="email")
+        cid = st.text_input("Candidate ID (leave blank to generate)", max_chars=48) if token else ""
+        password = token_urlsafe(24) if demo else st.text_input(
+            "Candidate password", type="password", max_chars=256, autocomplete="new-password",
+            help="Use 12–256 characters.")
+        confirmation = password if demo else st.text_input(
+            "Confirm password", type="password", max_chars=256, autocomplete="new-password")
+        if st.form_submit_button("Create candidate" if token else "Sign up", type="primary"):
+            if password != confirmation:
+                raise ValueError("Passwords must match.")
             if demo:
                 email = fictional_email(email)
-            cid = api.register(root,name,email,password,cid,token)
+            with st.spinner("Creating candidate account…"):
+                cid = api.register(root,name,email,password,cid,token)
             st.session_state.registration = version+1
+            if not token:
+                st.session_state.page = "Sign in"
             success(f"Candidate {cid} registered." if demo else f"Candidate {cid} registered. Sign in with the registered email.")
 
 
@@ -46,10 +57,13 @@ def fictional_email(value):
 def sign_in(root):
     try:
         with st.form("login",clear_on_submit=True):
-            email = st.text_input("Email")
-            password = st.text_input("Password",type="password")
+            email = st.text_input("Email address", max_chars=320, autocomplete="username")
+            password = st.text_input("Password", type="password", max_chars=256, autocomplete="current-password")
             if st.form_submit_button("Sign in",type="primary"):
-                token = api.login(root,email,password)
+                if not email.strip() or not password:
+                    raise ValueError("Enter your email address and password.")
+                with st.spinner("Signing in…"):
+                    token = api.login(root,email,password)
                 navigation.home()
                 st.session_state.token = token
                 st.session_state.page = "Overview"
@@ -58,21 +72,28 @@ def sign_in(root):
         st.error(str(exc))
 
 
-def access():
+def access(*, signup=False):
     brand()
     try:
         api.migrate(ROOT)
         show_flash()
-        login,register = st.tabs(["Sign in","Register as candidate"])
-        with login:
+        if signup:
+            st.header("Create a candidate account")
+            try:
+                registration()
+            except ValueError as exc:
+                st.error(str(exc))
+            st.button("Already registered? Sign in", on_click=go, args=("Sign in",))
+        else:
+            st.header("Sign in")
             sign_in(ROOT)
-            st.caption("Use the eye icon to show your password. Password recovery is unavailable.")
-        with register:
-            registration()
+            st.caption("Contact your administrator if you need to recover access to your account.")
+            st.button("Create a candidate account", on_click=go, args=("Sign up",))
     except ValueError as exc:
         st.error(str(exc))
     except sqlite3.Error:
         st.error("Account storage unavailable. Contact the administrator.")
+
 
 def profile(u,token, *, root=None):
     root = ROOT if root is None else root
@@ -81,7 +102,7 @@ def profile(u,token, *, root=None):
             st.text(u["email"])
             st.text(u["role"]+" · "+u["institution"])
             st.caption("Choose Light, Dark or System from the appearance selector in the upper-right app menu.")
-            if isinstance(root, InstitutionStore):
+            if not isinstance(root, DemoWorkspace):
                 with st.form("change_password", clear_on_submit=True):
                     current = st.text_input("Current password", type="password", max_chars=256)
                     new = st.text_input("New password", type="password", max_chars=256)
@@ -122,13 +143,20 @@ def settings(token,u,users, *, root=None):
         target = st.selectbox("Manage account",others,format_func=lambda a:a["email"])
         choices = [api.STUDENT] if target["role"]==api.STUDENT else [api.STAFF,api.ADMIN]
         role = st.selectbox("Set access",choices+["Disabled"],index=None)
-        if st.button("Apply access",disabled=not role):
+        confirmed = role != "Disabled" or st.checkbox(
+            "Disable sign-in and revoke this account’s sessions", key=f"disable_{target['email']}")
+        if st.button("Apply access",disabled=not role or not confirmed):
             api.manage(root,token,"update",target["email"],role)
             success("Access updated. Previous sign-ins revoked.")
-        if isinstance(root, InstitutionStore):
+        if not isinstance(root, DemoWorkspace):
             with st.form("password_reset", clear_on_submit=True):
-                temporary = st.text_input("New account password", type="password", max_chars=256)
+                temporary = st.text_input("New account password", type="password", max_chars=256,
+                                          autocomplete="new-password", help="Use 12–256 characters.")
+                confirmed_reset = st.checkbox("Revoke this account’s existing sessions",
+                                              key=f"reset_{target['email']}")
                 if st.form_submit_button("Reset selected account password"):
+                    if not confirmed_reset:
+                        raise ValueError("Confirm the password reset and session revocation.")
                     api.manage(root, token, "reset", target["email"], password=temporary)
                     success("Password reset. Deliver it privately to the account owner.")
 
@@ -163,9 +191,12 @@ def assignment_status(row, today):
     return "Expired" if row["day"] < today else "Scheduled"
 
 
-def history(rows):
+def history(rows, *, past_only=False):
     if rows:
         today = (datetime.now(timezone.utc).date() if "deadline" in rows[0] else date.today()).isoformat()
+        if past_only:
+            rows = [row for row in rows if assignment_status(row, today) != "Scheduled"]
+    if rows:
         st.dataframe([{"Exam":a["exam"],"Date":a["day"],"Session":a["session"] or "—",
                        "Status":assignment_status(a, today),
                        "Planned (min)":a["minutes"],
@@ -173,7 +204,31 @@ def history(rows):
                        "Observations":str(a["observations"]) if a["completed"] else "—",
                        "Calibration":a["calibration"] or "Pending"} for a in rows],hide_index=True)
     else:
-        st.caption("No assignments yet.")
+        st.caption("No examinations in your history." if past_only else "No assignments yet.")
+
+
+def monitoring_sessions(root, token, rows):
+    from services.institution_trials import request_end
+
+    st.subheader("Monitoring sessions")
+    today = datetime.now(timezone.utc).date().isoformat()
+    started = [row for row in rows if row["session"]]
+    if not started:
+        st.info("No examination sessions have started.")
+        return
+    active = {row["session"]: row for row in started if assignment_status(row, today) == "In Progress"}
+    with st.form("end_browser_exam"):
+        run = st.selectbox("Active examination to end", list(active), index=None,
+                           format_func=lambda sid: f'{active[sid]["exam"]} · {active[sid]["cid"]}')
+        confirmed = st.checkbox("End this examination and save observations collected so far.", disabled=not active)
+        if st.form_submit_button("Request examination end", disabled=not active):
+            if not run or not confirmed:
+                raise ValueError("Select the active examination and confirm ending it.")
+            request_end(root, token, run)
+            success("End requested. The camera will close and the report will appear after it is saved.")
+    st.dataframe([{"Session": row["session"], "Candidate ID": row["cid"], "Exam": row["exam"],
+                   "Status": assignment_status(row, today)} for row in started],
+                 hide_index=True, width="stretch")
 
 def candidates(token,people,rows,users, *, root=None):
     root = ROOT if root is None else root
@@ -269,20 +324,6 @@ def exams(token,u,people,rows,users, *, root=None):
                    "Examiner": row["examiner"], "Date": row["day"], "Minutes": row["minutes"],
                    "Status": assignment_status(row, today.isoformat()), "Session": row["session"] or "—"}
                   for row in rows], hide_index=True)
-    if cloud:
-        active = {row["session"]: row for row in rows if assignment_status(row, today.isoformat()) == "In Progress"}
-        if active:
-            from services.institution_trials import request_end
-
-            with st.form("end_browser_exam"):
-                run = st.selectbox("Active examination to end", list(active), index=None,
-                                   format_func=lambda sid: f'{active[sid]["exam"]} · {active[sid]["cid"]}')
-                confirmed = st.checkbox("End this examination and save observations collected so far.")
-                if st.form_submit_button("Request examination end"):
-                    if not run or not confirmed:
-                        raise ValueError("Select the active examination and confirm ending it.")
-                    request_end(root, token, run)
-                    success("End requested. The camera will close and the report will appear after it is saved.")
     eligible = {row["id"]: row for row in rows if not row["cancelled"] and not row["session"]}
     selected = st.selectbox("Assignment to manage", list(eligible), index=None,
                             format_func=lambda key: f'{eligible[key]["day"]} · {eligible[key]["exam"]} '
@@ -321,15 +362,25 @@ def watch(token,aid):
         st.rerun()
 
 def student(token,person,rows):
-    brand()
+    if "monitor_process" in st.session_state:
+        st.header("Examination in progress")
+        watch(token,st.session_state.aid)
+        return
+    page = navigation.candidate()
+    if page == "System check":
+        st.header("System check")
+        st.write("Enable desktop camera access in Windows, close other camera applications, and check your lighting. "
+                 "The monitor verifies camera access when you start your assigned examination.")
+        st.button("Go to my examinations", on_click=go, args=("My examinations",))
+        return
+    if page == "Examination history":
+        st.header("Examination history")
+        history(rows, past_only=True)
+        return
     st.header("My examinations")
     st.text(person["candidate"]+" · "+person["candidate_id"]+" · "+person["email"])
     if "failure" in st.session_state:
         st.error(st.session_state.pop("failure"))
-    history(rows)
-    if "monitor_process" in st.session_state:
-        watch(token,st.session_state.aid)
-        return
     upcoming = [a for a in rows if not a["session"] and not a["cancelled"] and a["day"] >= date.today().isoformat()]
     if not upcoming:
         st.info("No examinations are available to start.")

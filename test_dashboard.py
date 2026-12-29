@@ -1,17 +1,20 @@
 ﻿"""Offline tests. All live adapters are replaced or use temporary files."""
 import json
 import os
+from datetime import date
 from pathlib import Path
+from secrets import token_urlsafe
 from shutil import copytree
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import pytest
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 import dashboard
-from services import access, data_service, demo_service, evidence_service, registry, report_service
+from services import access, data_service, demo_service, evidence_service, portal, registry, report_service
 
 APP = str(Path(__file__).with_name("dashboard.py"))
 
@@ -21,6 +24,63 @@ def test_blank_flash_does_not_render_success():
     with patch.object(accounts.st, "session_state", {"flash": None}), patch.object(accounts.st, "success") as display:
         accounts.show_flash()
         display.assert_not_called()
+
+
+def test_local_signup_signin_and_logout(tmp_path):
+    password = token_urlsafe(24)
+    admin_email = "admin@example.test"
+    candidate_email = "candidate@example.test"
+    portal.setup(tmp_path, "Test institution", admin_email, password)
+    with dashboard_mode(local=True), patch("services.access.local_allowed", return_value=True), \
+            patch("dashboard_ui.accounts.ROOT", tmp_path), patch("dashboard_ui.theme.ROOT", tmp_path), \
+            patch("dashboard_ui.theme.asset", return_value=""), \
+            patch("dashboard_ui.landing.asset", return_value=""):
+        app = AppTest.from_file(APP, default_timeout=30).run()
+        click(app, "Sign up")
+
+        def register(confirmation):
+            entries = {"Full name": "Sample Candidate", "Candidate email": candidate_email,
+                       "Candidate password": password, "Confirm password": confirmation}
+            for field in app.text_input:
+                field.set_value(entries[field.label])
+            next(button for button in app.button if button.label == "Sign up").click().run()
+
+        register(token_urlsafe(24))
+        assert app.error[0].value == "Passwords must match."
+        register(password)
+        assert "registered" in app.success[0].value
+        click(app, "Create a candidate account")
+        register(password)
+        assert app.error[0].value == "Email already registered."
+        next(button for button in app.button if button.label == "Back to home").click().run()
+        click(app, "Sign In")
+        app.text_input[0].set_value(candidate_email)
+        app.text_input[1].set_value(token_urlsafe(24))
+        next(button for button in app.button if button.label == "Sign in").click().run()
+        assert app.error[0].value == portal.SIGN_IN_FAILURE
+        app.text_input[0].set_value(candidate_email)
+        app.text_input[1].set_value(password)
+        next(button for button in app.button if button.label == "Sign in").click().run()
+        assert not app.error and not app.exception
+        token = app.session_state["token"]
+        click(app, "System check")
+        click(app, "Examination history")
+        assert not any(button.label == "Reports" for button in app.button)
+        click(app, "Log out")
+        with pytest.raises(PermissionError):
+            portal.workspace(tmp_path, token)
+
+
+def test_report_date_search_and_status_use_local_dates(monkeypatch):
+    from dashboard_ui.sessions import filter_records
+
+    monkeypatch.setenv("PL_TIMEZONE", "Asia/Kolkata")
+    report = {"session_id": "sample", "candidate_id": "C-101", "exam": "Geometry",
+              "started_at": "2026-12-01T20:00:00+00:00", "status": "Reviewed"}
+    assert filter_records([report], query="c-101", status="Reviewed",
+                          start=date(2026, 12, 2), end=date(2026, 12, 2)) == [report]
+    assert not filter_records([report], query="geometry", end=date(2026, 12, 1))
+    assert not filter_records([report], status="Pending review")
 
 
 def dashboard_mode(*, local=False):
@@ -134,7 +194,7 @@ class DashboardTests(unittest.TestCase):
             if app.exception:
                 self.fail(dashboard_diagnostics(app))
             click(app,"Explore Demo")
-            self.assertEqual(len(app.get("plotly_chart")),6)
+            self.assertEqual(len(app.get("plotly_chart")),7)
             click(app,next(b.label for b in app.button if b.label.startswith("Open DEMO")))
             for item in ("Candidates","Examination","Session history","Evidence gallery",
                          "Review center","Reports","Settings","Overview","Back to home"):

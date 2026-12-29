@@ -208,7 +208,36 @@ def rtc_configuration(*, cloud=False, long_running=False):
     return {"iceServers": servers}
 
 
-def camera_constraints():
+def camera_readiness():
+    st.html("""
+        <p id="pl-camera-readiness" role="status">Camera permission status is unavailable.</p>
+        <script>
+        (async () => {
+          const status = document.getElementById('pl-camera-readiness');
+          if (!status) return;
+          if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+            status.textContent = 'Camera access requires HTTPS or a local browser with camera support.';
+            return;
+          }
+          try {
+            const permission = await navigator.permissions.query({name: 'camera'});
+            const messages = {
+              granted: 'This browser allows camera access for this site.',
+              denied: 'Camera access is blocked. Allow it in your browser’s site settings before starting.',
+              prompt: 'Your browser will ask for camera access when you start the camera.'
+            };
+            const show = () => { status.textContent = messages[permission.state]; };
+            show();
+            permission.addEventListener('change', show, {once: true});
+          } catch {
+            status.textContent = 'This browser reports camera access when you start the camera.';
+          }
+        })();
+        </script>
+    """, unsafe_allow_javascript=True)
+
+
+def camera_constraints(*, reduced=False):
     bounds = {"WIDTH": (320, 640), "HEIGHT": (240, 480), "FPS": (10, 15)}
     result = {}
     for name, (minimum, maximum) in bounds.items():
@@ -220,6 +249,8 @@ def camera_constraints():
         except (TypeError, ValueError):
             raise ValueError(f"PL_WEBRTC_{name} must be an integer from {minimum} to {maximum}.") from None
         key = "frameRate" if name == "FPS" else name.lower()
+        if reduced and name in ("WIDTH", "HEIGHT"):
+            value = min(value, 480 if name == "WIDTH" else 360)
         result[key] = {"ideal": 12 if name == "FPS" and raw is None else value, "max": value}
     return {"video": result, "audio": False}
 
@@ -241,6 +272,7 @@ class BrowserTransport:
         self.seen_playing = False
         self.idle_since = None
         self.stop_sent_at = None
+        self.stop_confirmation = False
         self.confirmed = False
         self.last_connection_state = None
 
@@ -441,13 +473,16 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
     reset_label = "Return to my examinations" if institutional else "New browser trial"
     status = processor.status()
     refresh_for_retry = not status["stopping"] and transport.retry_settled()
+    lease = transport.cache.lease if transport.cache else None
     if transport.cache and not status["stopping"] and (
             refresh_for_retry or ((transport.context is None or transport.idle_without_tracks())
-                                  and transport.cache.lease.needs_refresh())):
+                                  and (lease is None or lease.needs_refresh()))):
         try:
             if refresh_for_retry:
                 transport.cache.discard()
             transport.refresh()
+            if refresh_for_retry:
+                transport.media_constraints = camera_constraints(reduced=True)
         except ValueError as error:
             transport.retry_error = str(error)
             processor.request_stop("Camera relay credentials unavailable", interrupted=True)
@@ -511,16 +546,30 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                     minutes, seconds = divmod(remaining, 60)
                     timer.metric("Remaining (paused)" if status["calibration_active"] else "Remaining",
                                  f"{minutes:02d}:{seconds:02d}")
+                    if institutional:
+                        elapsed_minutes, elapsed_seconds = divmod(status["elapsed"], 60)
+                        timer.caption(f"Elapsed {elapsed_minutes:02d}:{elapsed_seconds:02d}")
                 if calibrate.button("Calibrate", width="stretch",
                                     disabled=not status["can_calibrate"] or status["calibration_pending"]):
                     processor.request_calibration()
-                if stop.button("Stop Examination", type="primary", width="stretch"):
+                if institutional and status["started"]:
+                    if stop.button("Stop Examination", width="stretch"):
+                        transport.stop_confirmation = True
+                    if transport.stop_confirmation:
+                        st.warning("End this examination and submit the report for review?")
+                        submit, cancel = st.columns(2)
+                        if submit.button("End and submit", type="primary"):
+                            processor.request_stop()
+                        if cancel.button("Keep monitoring"):
+                            transport.stop_confirmation = False
+                            st.rerun(scope="fragment")
+                elif stop.button("Stop Examination", type="primary", width="stretch"):
                     processor.request_stop()
                 if transport.retry_at is not None:
                     st.info("Closing the camera connection and preparing another route…")
                 elif transport.retry_ready and (status["reconnecting"] or not status["started"]):
-                    st.info("Camera route prepared. Select Start camera in the video area.")
-                elif (transport.cache and not transport.retry_used and (not institutional or not status["started"])
+                    st.info("Camera route prepared with lower video resolution. Select Start camera in the video area.")
+                elif (transport.cache and not transport.retry_used
                       and (status["reconnecting"] or status["frame_stalled"] or
                            not status["started"] and status["recovery_seconds"] <= 33)):
                     st.warning("If the preview is blank or frozen, retry on a new camera connection.")
@@ -528,7 +577,7 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                         transport.request_retry(processor)
                         st.rerun()
                 elif status["reconnecting"] and transport.idle_without_tracks():
-                    st.warning(f"Camera disconnected. Select Start camera to retry within the current trial "
+                    st.warning(f"Camera disconnected. Select Start camera to retry within the current examination "
                                f"({status['recovery_seconds']}s left).")
                 if not status["started"]:
                     if transport.context and (transport.context.state.signalling or transport.context.state.playing):
@@ -568,30 +617,36 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
     if status["stopping"]:
         transport.request_shutdown()
     retry_peer = transport.retry_ready
+
+    async def receive_frames(frames):
+        if transport.retry_at is not None or retry_peer != transport.retry_ready:
+            return []
+        return await processor.recv_queued(frames)
+
     try:
-        context = webrtc_streamer(
-            key="browser-camera-" + processor.key + ("-retry" if retry_peer else ""),
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=transport.config,
-            media_stream_constraints=transport.media_constraints,
-            # The native Start action initiates a single getUserMedia request.
-            # An automatic True on initial mount can start multiple peers before
-            # the frontend has moved out of its initial STOPPED state.
-            desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
-            queued_video_frames_callback=processor.recv_queued,
-            on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
-            on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
-            async_processing=True,
-            sendback_audio=False,
-            video_html_attrs={"autoPlay": True, "playsInline": True, "controls": False,
-                              "style": {"width": "100%", "height": "auto"}},
-            media_toggle_controls=False,
-            translations={"start": "Start camera", "stop": "Stop camera"},
-        )
+        with st.container(key="annotated-camera"):
+            st.html(ROOT / "dashboard_ui" / "preview_watchdog.html", unsafe_allow_javascript=True)
+            context = webrtc_streamer(
+                key="browser-camera-" + processor.key + ("-retry" if retry_peer else ""),
+                mode=WebRtcMode.SENDRECV,
+                rtc_configuration=transport.config,
+                media_stream_constraints=transport.media_constraints,
+                # The native Start action initiates a single getUserMedia request.
+                desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
+                queued_video_frames_callback=receive_frames,
+                on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
+                on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
+                async_processing=True,
+                sendback_audio=False,
+                video_html_attrs={"autoPlay": True, "muted": True, "playsInline": True, "controls": False,
+                                  "style": {"width": "100%", "height": "auto", "aspectRatio": "7 / 3",
+                                            "objectFit": "contain", "display": "block"}},
+                media_toggle_controls=False,
+                translations={"start": "Start camera", "stop": "Stop camera"},
+            )
     except Exception as error:
         logger.warning("Browser WebRTC connection failed (%s)", type(error).__name__)
-        if transport.cache and not transport.retry_used and not status["stopping"] and (
-                not institutional or not status["started"]):
+        if transport.cache and not transport.retry_used and not status["stopping"]:
             processor.connection_lost()
             st.warning("WebRTC signalling failed. Use Retry camera connection to prepare a fresh route.")
             return

@@ -22,14 +22,15 @@ def utc_now():
 
 def eligible(db, user, assignment):
     row = db.execute("""SELECT a.exam_id,a.cid,s.exam,s.subject,s.minutes,s.day,s.instructions,s.examiner,s.cancelled,c.profile,
-            r.archived,x.session,e.enabled AS examiner_enabled,cancel.assignment AS cancelled_assignment
+            r.archived,x.session,e.enabled AS examiner_enabled,e.role AS examiner_role,
+            cancel.assignment AS cancelled_assignment
         FROM assignments a JOIN schedule s ON s.id=a.exam_id JOIN roster r ON r.cid=a.cid
         JOIN candidates c ON c.id=a.cid JOIN accounts e ON e.email=s.examiner
         LEFT JOIN assignment_cancellations cancel ON cancel.assignment=a.id
         LEFT JOIN runs x ON x.assignment=a.id WHERE a.id=? AND a.cid=?""",
         (assignment, user["cid"])).fetchone()
     if (not row or row["cancelled"] or row["cancelled_assignment"] is not None or
-            row["archived"] or row["session"] or not row["examiner_enabled"]
+            row["archived"] or row["session"] or not row["examiner_enabled"] or row["examiner_role"] != portal.STAFF
             or row["day"] != portal.exam_date(db).isoformat() or not 1 <= row["minutes"] <= MAX_MINUTES):
         raise PermissionError("This assignment is unavailable today or already started.")
     if db.execute("""SELECT 1 FROM runs x JOIN assignments a ON a.id=x.assignment
@@ -99,7 +100,8 @@ class BrowserRun:
                 FROM runs x JOIN assignments a ON a.id=x.assignment JOIN schedule s ON s.id=a.exam_id
                 JOIN roster r ON r.cid=a.cid JOIN accounts e ON e.email=s.examiner
                 LEFT JOIN run_end_requests er ON er.session=x.session
-                WHERE x.session=? AND a.cid=? AND e.enabled=1""", (self.session, user["cid"])).fetchone()
+                WHERE x.session=? AND a.cid=? AND e.enabled=1 AND e.role=?""",
+                (self.session, user["cid"], portal.STAFF)).fetchone()
             if not row or row["cancelled"] or row["archived"] or row["completed"] or row["deadline"] <= time.time():
                 raise PermissionError("The examination is no longer available.")
             return row["end_requested"] is not None

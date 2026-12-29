@@ -37,16 +37,16 @@ class PortalTests(unittest.TestCase):
 
     def test_limit(self):
         for _ in range(5):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, p.SIGN_IN_FAILURE):
                 p.login(self.root,self.email,"wrong")
-        with self.assertRaisesRegex(ValueError,"attempts"):
+        with self.assertRaisesRegex(ValueError, p.SIGN_IN_FAILURE):
             p.login(self.root,self.email,self.pw)
 
     def test_unknown_login_attempts_share_one_bounded_bucket(self):
         for number in range(5):
             with self.assertRaisesRegex(ValueError, "Sign-in failed"):
                 p.login(self.root, f"unknown{number}@example.test", self.pw)
-        with self.assertRaisesRegex(ValueError, "Too many attempts"):
+        with self.assertRaisesRegex(ValueError, p.SIGN_IN_FAILURE):
             p.login(self.root, "another@example.test", self.pw)
         with registry.connection(self.root) as db:
             rows = db.execute("SELECT email, failures FROM attempts").fetchall()

@@ -22,7 +22,9 @@ license: agpl-3.0
 
 ## Overview
 
-ProctorLens AI analyzes consented webcam input and turns observations into a session timeline. An examiner can inspect timing, model confidence, camera conditions and any authorized local evidence, then record a review decision. Institutions can run the desktop workspace or a restricted browser deployment with persistent MySQL. The [synthetic demo](https://proctorlens-ai.streamlit.app/) runs separately.
+ProctorLens AI analyzes consented webcam input and turns observations into a session timeline. An examiner can inspect timing, model confidence, camera conditions and any authorized local evidence, then record a review decision. Institutions can run the desktop workspace or a restricted browser deployment with persistent MySQL.
+
+The hosted [dashboard walkthrough](https://proctorlens-ai-dashboard.streamlit.app/) uses fictional records. The [standalone webcam trial](https://proctorlens-ai.streamlit.app/) processes consented video and offers its own downloadable JSON summary. Streamlit sharing controls access to both URLs.
 
 Examiners need a way to find observations worth reviewing in a long session while keeping candidate identity, exam timing and consent attached to the report. The workspace preserves that context and records the examiner’s decision alongside the original timing.
 
@@ -34,6 +36,8 @@ Examiners need a way to find observations worth reviewing in a long session whil
 | Human review and reporting | Timeline episodes, Pending and Reviewed views, timestamped decisions and remarks, and PDF, XLSX, CSV, and JSON downloads. |
 | Synthetic demo | Explore in-memory sample reports in the dashboard or run a separate consented browser-camera trial. |
 | Institutional browser examinations | Candidates start their own scheduled assignments in the browser. Scoped reviewers see server-finalized reports, calibration and monitoring metrics in the institutional database. |
+
+Phase 19 adds password confirmation for local candidate sign-up, administrator-assisted recovery, separate candidate readiness and history pages, role-based dashboard navigation and report filters. The institutional camera can resume the same assignment after a short interruption, and a candidate confirms before submitting it. [Phase 19 implementation and verification](docs/phase19.md)
 
 ### Technology stack
 
@@ -67,7 +71,7 @@ flowchart LR
     Service --> UI
 ```
 
-A candidate signs in and starts an assignment scheduled for today. Streamlit validates the assignment and passes a launch request to an OpenCV process on the same machine. Camera frames feed face and hand landmark models and a single YOLO worker. Geometry checks, smoothing, and temporal confirmation convert frame signals into observations. Finalization records session metadata and grouped episodes. The assigned examiner or an administrator can then review and export the authorized session.
+A candidate signs in and starts an assignment scheduled for today. The desktop workspace launches OpenCV on the same workstation. The institutional workspace checks the signed-in candidate’s assignment again when the first decoded WebRTC frame arrives, then persists the completed report in MySQL. Both paths use face and hand landmark models and a single YOLO worker. The assigned examiner or an administrator can review and export the authorized report.
 
 ### Browser monitoring pipeline
 
@@ -227,11 +231,11 @@ Save these two entries as top-level Streamlit Secrets on the live webcam app. Re
 
 Phase 18 passed 182 Python tests and 18 subtests on this branch, plus generated-camera first-frame recovery in Chrome and Edge with mocked Turnix issuance. On the public branch, a four-second loopback sample at 640×480 delivered 11.7 annotated FPS and used 218 kbps outbound and 401 kbps inbound video payload. At 480×360 with a 10 FPS target, the sample delivered 9.2 annotated FPS and used 177 kbps outbound and 390 kbps inbound. These samples measure local media performance. Detection accuracy under reduced capture settings and hosted physical-camera acceptance still require consented live tests.
 
-### Phase 19 institutional checkpoint
+### Phase 19 verification
 
 The candidate can see the assigned exam, examiner, and instructions throughout camera setup and monitoring. The first decoded frame starts the examination, and calibration pauses the countdown. Candidate stop, timer expiry, and a request from the assigned examiner or an administrator all use the same camera shutdown and report-saving path. Reports retain the assignment, exam, candidate, examiner, and session identity for authorized review and export.
 
-Local verification passed 183 Python tests and 18 subtests. Chrome with generated camera video and disposable TLS MySQL verified all three completion paths, camera and peer cleanup, and examiner and admin report retrieval. The restricted institutional deployment requires schema v3 and physical-camera acceptance on the target host. [Phase 19 checkpoint](docs/phase19.md)
+The restricted institutional deployment requires schema v3 and an acceptance test with a physical camera on the target host. See the Phase 19 report for verification against the two deployment branches, security findings, and the deployment checklist. [Phase 19 report](docs/phase19.md)
 
 ## Screenshots
 

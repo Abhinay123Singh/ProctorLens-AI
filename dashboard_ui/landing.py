@@ -8,7 +8,7 @@ def sign_in(local):
         st.session_state.page = "Sign in"
         st.rerun()
     else:
-        st.write("Institutional sign-in is not connected. This preview uses synthetic sessions only. Ask the operator for access on a trusted local workstation.")
+        st.info("Contact the institution’s administrator for workspace access. You can explore fictional sessions using the demo.")
         button("Explore Demo","Overview","dialog_demo",primary=True)
 
 
@@ -28,7 +28,7 @@ def render(local):
         left,right = st.columns([1,1.1],vertical_alignment="center",gap="large")
         with left:
             st.html("""<div class="eyebrow">Exam monitoring &amp; review</div>
-                <h1 class="hero">Intelligent Vision.<br><span>Smarter Proctoring.</span></h1>
+                <h1 class="hero">Examination monitoring<br><span>and human review</span></h1>
                 <div class="lead">Follow an exam from camera setup to human review. See what was observed, when it happened and which moments need a closer look.</div>""")
             with st.container(horizontal=True):
                 if st.button("Explore Demo",type="primary",icon=":material/arrow_forward:"):
@@ -38,9 +38,7 @@ def render(local):
                 if local:
                     if st.button("Local workspace",icon=":material/lock:"):
                         sign_in(True)
-                else:
-                    if st.button("Workspace access", icon=":material/lock:"):
-                        sign_in(False)
+                    button("Sign up", "Sign up", "landing_signup")
             st.caption("Synthetic sessions only in the demo. No camera or account required.")
         with right:
             st.html(f'<img style="width:100%;display:block" alt="Illustration of a calibrated session with an observation timeline" src="{asset("review.svg")}">')
@@ -49,17 +47,16 @@ def render(local):
            ("review","Review the timeline","Inspect duration, model confidence and available evidence before recording a decision."),
            ("chart","Report with clarity","Compare session performance and export a record of reviewer remarks and decisions.")],True)
     st.html('<h2 id="workflow">How it works</h2>')
-    for col,(number,title,detail) in zip(st.columns(3),[
-            ("01","Prepare","Register the exam, check lighting and ask for evidence consent."),
-            ("02","Observe","Start the local camera and calibrate for ten seconds."),
-            ("03","Review","Open a session, inspect the evidence and record your findings.")]):
+    for col,(title,detail) in zip(st.columns(3),[
+            ("Prepare","Candidates read the exam instructions, check lighting and choose whether to allow evidence photos."),
+            ("Monitor","Candidates open the camera and calibrate for ten seconds."),
+            ("Review","Examiners review observations and document decisions. Administrators manage accounts and assignments.")]):
         with col:
-            st.html(f'<div class="eyebrow">{number} / {title}</div><div class="muted">{detail}</div>')
+            st.subheader(title)
+            st.write(detail)
     with st.container(key="notice"):
         st.subheader("People make the decisions")
         st.write("Optional evidence stays on the local workstation. Observations guide a human review and cannot establish misconduct on their own.")
-    st.divider()
-    st.caption("ProctorLens AI   ·   Intelligent Vision. Smarter Proctoring.   /   Local-first examination review")
 
 
 def portfolio(open_workspace, current_role, webcam_url, repository):

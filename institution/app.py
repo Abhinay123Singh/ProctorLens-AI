@@ -17,6 +17,7 @@ configure_runtime()
 
 import streamlit as st
 from dashboard_ui import accounts, browser_monitor, navigation, overview, sessions
+from dashboard_ui.components import cards, go
 from dashboard_ui.theme import brand, style
 from release_source import REPOSITORY, release_requires_revision, source_revision
 from services import institution_db, institution_trials, portal, registry
@@ -32,11 +33,10 @@ def framing():
     style()
     revision = source_revision(ROOT, setting("PL_SOURCE_REVISION"))
     with st.sidebar, st.container(key="project_links"):
-        st.link_button("Live AI Webcam Monitoring", WEBCAM_URL, type="primary", icon=":material/videocam:", width="stretch")
-        st.caption("Separate live webcam trial with its own downloadable report.")
-        st.link_button("GitHub · Source code", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY,
-                       icon=":material/code:", width="stretch")
-        st.caption(f"Source revision {revision}" if revision else "Source revision unavailable")
+        with st.expander("About ProctorLens AI"):
+            st.link_button("GitHub source code", f"{REPOSITORY}/tree/{revision}" if revision else REPOSITORY,
+                           icon=":material/code:", width="stretch")
+            st.caption(f"Source revision {revision}" if revision else "Source revision unavailable")
     if not revision and (setting("PL_REQUIRE_EXACT_SOURCE") == "1" or
                          release_requires_revision(st.context.headers.get("Host", ""))):
         st.error("The exact corresponding source revision is required for this deployment.")
@@ -61,13 +61,29 @@ def login(store):
             st.info("Institutional sign-in is unavailable. Contact your administrator for access.")
         else:
             accounts.sign_in(store)
+            st.caption("Contact your administrator for an account or help recovering access.")
 
 
 def candidate(store, token, person, rows):
     demo = isinstance(store, registry.DemoWorkspace)
+    page = navigation.candidate()
+    if page == "System check":
+        st.header("System check")
+        st.write("Use a browser with camera access. Close applications that might be using the camera, "
+                 "face a light source, and keep your face within the preview.")
+        if demo:
+            st.info("Camera setup is simulated in this demo.")
+        else:
+            browser_monitor.camera_readiness()
+            st.caption("The assigned examination checks whether your camera can deliver video after you consent and select Start camera.")
+        st.button("Go to my examinations", on_click=go, args=("My examinations",))
+        return
+    if page == "Examination history":
+        st.header("Examination history")
+        accounts.history(rows, past_only=True)
+        return
     st.header("My examinations")
-    st.text(f'{person["candidate"]} · {person["candidate_id"]}')
-    accounts.history(rows)
+    st.text(f'Welcome, {person["candidate"]} · {person["candidate_id"]}')
     if demo:
         active = next((row for row in rows if row["session"] and not row["completed"]), None)
         if active:
@@ -81,9 +97,12 @@ def candidate(store, token, person, rows):
             return
     today = (date.today() if demo else datetime.now(timezone.utc).date()).isoformat()
     available = [row for row in rows if not row["cancelled"] and not row["session"] and row["day"] >= today]
+    cards([("sessions", "Upcoming assignments", len(available)),
+           ("review", "Completed examinations", sum(bool(row["completed"]) for row in rows))])
     if not available:
         st.info("No examinations are available to start.")
         return
+    accounts.history(available)
     exam = st.selectbox("Assignment", available,
                         format_func=lambda row: f'{row["day"]}{"" if demo else " UTC"} · {row["exam"]} · '
                                                f'{row["subject"]} · {row["minutes"]} min')
@@ -128,6 +147,8 @@ def staff(store, token, user, people, rows, users):
         accounts.candidates(token, people, rows, users, root=store)
     elif page == "Examination":
         accounts.exams(token, user, people, rows, users, root=store)
+    elif page == "Monitoring sessions" and not demo:
+        accounts.monitoring_sessions(store, token, rows)
     elif page == "Settings" and admin:
         accounts.settings(token, user, users, root=store)
         if demo:
@@ -136,6 +157,15 @@ def staff(store, token, user, people, rows, users):
         institution_db.check(store)
         st.success("Institutional database connected over verified TLS.")
         st.caption("Camera capacity is one active or initializing examination per application process.")
+        try:
+            capture = browser_monitor.camera_constraints()["video"]
+        except ValueError as error:
+            st.warning(str(error))
+        else:
+            st.caption(f"Camera target {capture['width']['ideal']} × {capture['height']['ideal']} "
+                       f"at {capture['frameRate']['ideal']} FPS · Audio disabled")
+        st.caption("Turnix is selected for this workspace." if setting("PL_TURN_PROVIDER") == "turnix"
+                   else "This workspace uses the configured ICE servers.")
         st.subheader("Recent institutional audit history")
         st.dataframe(institution_trials.audit_history(store, token), hide_index=True)
     else:
@@ -145,11 +175,18 @@ def staff(store, token, user, people, rows, users):
         else:
             total = institution_trials.report_count(store, token)
             pages = max(1, ceil(total / institution_trials.REPORTS_PER_PAGE))
-            page_number = st.number_input("Report page", 1, pages, 1, disabled=pages == 1)
+            page_number = st.number_input("Report page", 1, pages,
+                                          min(st.session_state.get("institution_report_page", 1), pages),
+                                          disabled=pages == 1,
+                                          on_change=lambda: st.session_state.update(
+                                              institution_report_page=st.session_state.institution_report_page_input),
+                                          key="institution_report_page_input")
             records = institution_trials.reports(store, token, offset=(page_number - 1) * institution_trials.REPORTS_PER_PAGE)
         if page == "Session history":
             sessions.history(records)
         elif page in ("Session detail", "Review center", "Reports"):
+            if page != "Session detail":
+                records = sessions.filters(records, "review_queue" if page == "Review center" else "reports")
             selected = sessions.choose(records)
             if selected and page == "Session detail":
                 sessions.detail(selected, institutional=True)
@@ -158,8 +195,19 @@ def staff(store, token, user, people, rows, users):
             elif selected and page == "Reports":
                 sessions.downloads(selected, False, institutional=True)
         else:
-            st.caption(f"{total} sessions with reports · {len({row['exam_id'] for row in rows})} scheduled examinations")
-            overview.render(records, people, False, paginated=pages > 1)
+            active = {"In Progress", "Ending"}
+            today = datetime.now(timezone.utc).date().isoformat()
+            metrics = [("sessions", "Scheduled examinations", len({row["exam_id"] for row in rows})),
+                       ("pulse", "Active sessions", sum(accounts.assignment_status(row, today) in active for row in rows)),
+                       ("review", "Completed sessions", sum(bool(row["completed"]) for row in rows))]
+            if admin:
+                metrics[0:0] = [
+                    ("users", "Registered candidates", len(people)),
+                    ("users", "Total examiners", sum(account["role"] == portal.STAFF for account in users)),
+                ]
+            st.header("Overview")
+            cards(metrics)
+            overview.render(records, people, demo, paginated=pages > 1, institutional=True)
 
 
 def main():

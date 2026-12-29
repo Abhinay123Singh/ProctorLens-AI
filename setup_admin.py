@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 from getpass import getpass
-from services.portal import setup,migrate
+from services.portal import AlreadyInitialized, migrate, setup
 
 if __name__=="__main__":
     root = Path(__file__).resolve().parent
@@ -17,6 +17,9 @@ if __name__=="__main__":
             sys.exit("Passwords do not match.")
         try:
             setup(root,org,email,password)
+        except AlreadyInitialized:
+            print("Administrator setup already completed.")
+            sys.exit(0)
         except ValueError as exc:
             sys.exit(str(exc))
         print("Administrator created.")

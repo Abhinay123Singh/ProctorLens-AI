@@ -15,6 +15,7 @@
 !institution/requirements.txt
 !dashboard_ui/
 !dashboard_ui/*.py
+!dashboard_ui/preview_watchdog.html
 !services/
 !services/*.py
 !cloud_models.py

@@ -97,13 +97,16 @@ def main():
             if password != getpass("Confirm password: "):
                 raise ValueError("Passwords did not match.")
             portal.setup(store, name, email, password)
-            print("Administrator created. Subsequent bootstrap attempts will be rejected.")
+            print("Administrator created.")
         elif options.command == "import-legacy":
             count = import_legacy(store, options.workspace.resolve())
             print(f"Imported the institutional workspace and {count} verified historical reports.")
         else:
             institution_db.check(store)
             print("Verified TLS and institutional schema are ready.")
+    except portal.AlreadyInitialized:
+        print("Administrator setup already completed.")
+        return 0
     except sqlite3.Error:
         print("Legacy workspace could not be read. Verify the database copy and schema before retrying.", file=sys.stderr)
         return 1

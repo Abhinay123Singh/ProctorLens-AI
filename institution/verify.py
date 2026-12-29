@@ -160,7 +160,7 @@ def main():
     assert any(row["action"] == "browser_exam_completed" for row in exams.audit_history(store, admin_token))
 
     with patch.dict(os.environ, PL_INSTITUTION_ENABLED="1"):
-        for email, expected in ((admin, "Settings"), (examiner, "Reports"), (candidate, "Log out")):
+        for email, expected in ((admin, "System settings"), (examiner, "Reports"), (candidate, "Log out")):
             app = sign_in_app(email, password)
             assert expected in [button.label for button in app.button]
             if email == candidate:

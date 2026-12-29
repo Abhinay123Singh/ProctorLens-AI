@@ -11,6 +11,15 @@ Use a dedicated MySQL 8.4 schema owned by the institution. Local SQLite and the 
 
 For an existing version 1 or 2 institutional schema, let active examinations finish, pause writes, and take a verified backup. Use the migration identity to run `python -m institution.admin migrate` before starting the new app. Version 2 adds assignment cancellation and scheduling-request tables. Version 3 adds end requests for active browser examinations. To roll back the application and database together, restore the pre-upgrade snapshot into a separate restricted schema and verify it before changing the deployment target.
 
+## Administrator passwords and recovery
+
+- **Local workspace.** From the repository, run `python setup_admin.py --migrate`, then `python setup_admin.py` in an interactive terminal with the project environment active. Enter the institution, administrator email, and a unique password of 12–256 characters. The prompt hides the password and asks you to confirm it.
+- **Restricted institutional host.** Run `python -m institution.admin migrate` and `python -m institution.admin bootstrap` from a private operator shell using the schema migration identity. Set database values from the host’s secret store using the names in [the environment template](../.env.example). Give the deployed web process its separate restricted database identity. Keep administrator passwords in the operator’s password manager.
+- **Repeat runs and rotation.** Setup leaves provisioned accounts and existing passwords intact. To rotate your password, sign in, open **My profile → Change password**, enter the current and new passwords, and sign in again. Rotation revokes all existing tickets for the account.
+- **Administrator-assisted recovery.** After verifying the account owner, a second authorized administrator can select the account in **System settings** on the institutional host or **Settings** on the workstation, enter a unique temporary password, and confirm ticket revocation. Deliver the password privately. The account owner can then change it in **My profile**.
+
+Local candidate self-registration is available on the private workstation after setup. For the institutional workspace, an authorized administrator or examiner provisions each candidate account. Administrators create staff accounts through account management.
+
 ## Move an existing SQLite workspace
 
 Stop local writers, then take an encrypted, verified backup of the database, reports and original evidence. Restore the backup to a private staging directory first. Keep the original workspace and optional MySQL mirror intact. Check the institution's permission to move these records before transferring a staging copy.

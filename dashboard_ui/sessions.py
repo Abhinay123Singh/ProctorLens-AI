@@ -1,3 +1,5 @@
+from datetime import date
+
 import pandas as pd
 import streamlit as st
 from .components import clock, cards, button
@@ -14,21 +16,54 @@ def event_time(event):
     return f"{clock} · elapsed {elapsed}"
 
 
+def filter_records(records, *, query="", status=None, start=None, end=None):
+    query = query.strip().casefold()
+    found = []
+    for record in records:
+        searchable = " ".join(str(record.get(key) or "") for key in
+                              ("session_id", "candidate", "candidate_id", "exam")).casefold()
+        if (status and record["status"] != status) or query not in searchable:
+            continue
+        if start or end:
+            day = report_day(record)
+            if day is None or (start and day < start) or (end and day > end):
+                continue
+        found.append(record)
+    return found
+
+
+def report_day(record):
+    stamp = local_clock(record.get("started_at"))
+    try:
+        return date.fromisoformat(stamp[:10]) if stamp else None
+    except ValueError:
+        return None
+
+
+def filters(records, key):
+    if not records:
+        return records
+    a, b = st.columns([2, 1])
+    query = a.text_input("Search sessions", placeholder="Session ID, candidate or exam", key=f"search_{key}")
+    state = b.selectbox("Review status", ["All statuses", *sorted({r["status"] for r in records})],
+                        key=f"status_{key}")
+    start = a.date_input("From report date", None, key=f"from_{key}")
+    end = b.date_input("To report date", None, key=f"to_{key}")
+    if start and end and start > end:
+        st.warning("The end date must be on or after the start date.")
+        return []
+    return filter_records(records, query=query, status=None if state == "All statuses" else state, start=start, end=end)
+
+
 def history(records,recent=False):
     if not recent:
         intro("Review","Session history","Search by session, candidate or examination.")
     else:
         st.subheader("Recent sessions")
-    a,b = st.columns([2,1])
-    query = a.text_input("Search sessions",placeholder="Session ID, candidate or exam",key=f"search{recent}").strip().casefold()
-    state = b.selectbox("Review status",["All statuses"]+sorted({s["status"] for s in records}), key=f"filter{recent}")
-    found = [s for s in records if (state=="All statuses" or state==s["status"]) and
-             query in " ".join(str(s.get(k,"")) for k in ("session_id","candidate","exam")).casefold()]
+    found = records[:6] if recent else filters(records, "history")
     if not found:
         st.info("No sessions match this view.")
         return
-    if recent:
-        found = found[:6]
     frame = pd.DataFrame([{"Session":s["session_id"],"Candidate":s.get("candidate"),"Exam":s.get("exam"),
                           "Started":local_clock(s.get("started_at")) or "—",
                           "Total elapsed":clock(s.get("session_duration_s")),"Observations":s.get("raw_event_count"),

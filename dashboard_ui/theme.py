@@ -50,12 +50,11 @@ def style():
     .stApp h1{font-size:30px;padding:.28rem 0;margin:0}.stApp h2{font-size:23px}.stApp h3{font-size:18px}
     .stApp .hero{font-size:clamp(35px,4.2vw,62px);line-height:1.06;letter-spacing:-.052em;margin:18px 0 20px}
     .hero span{color:var(--pl-teal)}.lead{max-width:505px;font-size:18px;line-height:1.65;color:var(--pl-dim)}
-    .stButton button,.stDownloadButton button,.stFormSubmitButton button{min-height:43px;font-weight:600;transition:.18s}
-    .stButton button:hover,.stDownloadButton button:hover{transform:translateY(-1px)}
-    [data-testid=stMain] button[kind=primary]{color:white;background:#067B73;border-color:#067B73}
+    .stButton button,.stDownloadButton button,.stFormSubmitButton button{min-height:44px;font-weight:600}
+    [data-testid=stMain] button[kind=primary]:enabled{color:white;background:#067B73;border-color:#067B73}
+    button:focus-visible,a:focus-visible{outline:2px solid var(--pl-teal);outline-offset:3px}
     .card,[data-testid=stMain] [data-testid=stVerticalBlock][style*="border: 1px"]{border:1px solid var(--pl-edge);border-radius:17px;background:var(--pl-card);box-shadow:0 5px 18px #0D253707}
-    .card{padding:20px;transition:.2s;height:100%;overflow-wrap:anywhere}
-    .card:hover{border-color:#56BCAF;box-shadow:0 8px 22px #17314C0D;transform:translateY(-2px)}
+    .card{padding:20px;height:100%;overflow-wrap:anywhere}
     .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:6px 0}
     .three{grid-template-columns:repeat(3,minmax(0,1fr))}
     .num{font-weight:700;font-size:28px;letter-spacing:-1px;margin:8px 0}
@@ -66,7 +65,7 @@ def style():
     .grid:not(.three) .card{padding:18px}
     .grid:not(.three) .num{margin:0 0 7px}
     .st-key-nav button[kind=secondary],.st-key-hero button[kind=secondary]{color:var(--pl-ink);background:var(--pl-card);border-color:var(--pl-edge)}
-    .st-key-chart0,.st-key-chart1,.st-key-chart2,.st-key-chart3,.st-key-chart4,.st-key-chart5{background:var(--pl-card);box-shadow:0 5px 18px #0D253707;border:1px solid var(--pl-edge);border-radius:16px;padding:18px}
+    [class*="st-key-chart"]{background:var(--pl-card);box-shadow:0 5px 18px #0D253707;border:1px solid var(--pl-edge);border-radius:16px;padding:18px}
     .grid .card:nth-child(even) .symbol{background:#E4EEFF;color:#265AC5}
     .rail{background:#152D4B;color:#CEE0F6;border-radius:14px;font-size:13px;line-height:1.7;padding:16px;margin-top:1rem}
     .rail strong{color:#69E4D0}.split{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}

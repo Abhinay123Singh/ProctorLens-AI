@@ -30,10 +30,10 @@ def main():
         return
     local = local_allowed(st)
     page = st.session_state.setdefault("page","Home")
-    if page=="Sign in" and local:
+    if page in ("Sign in", "Sign up") and local:
         with st.container(horizontal_alignment="center"):
             with st.container(width=510,border=True):
-                accounts.access()
+                accounts.access(signup=page == "Sign up")
                 st.button("Back to home",on_click=navigation.home)
         return
     if page == "Home":

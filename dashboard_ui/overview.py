@@ -3,7 +3,7 @@ from statistics import mean
 import plotly.graph_objects as go
 import streamlit as st
 from .components import cards, clock
-from .sessions import history
+from .sessions import filters, history
 from .theme import intro
 from services.report_time import local_clock
 
@@ -39,8 +39,11 @@ def chart(index, title, values, kind="bar", unit=""):
         st.plotly_chart(fig,key=title,width="stretch",config={"displayModeBar":False})
 
 
-def render(records,profiles,demo, *, paginated=False):
-    intro("","Overview","Session activity, observations and monitoring quality.")
+def render(records,profiles,demo, *, paginated=False, institutional=False):
+    if institutional:
+        st.subheader("Reports and analytics")
+    else:
+        intro("","Overview","Session activity, observations and monitoring quality.")
     if paginated:
         st.caption("Session counts, filters and charts reflect the selected report page.")
     exams = sorted({str(r["exam"]) for r in records if r.get("exam")})
@@ -48,6 +51,7 @@ def render(records,profiles,demo, *, paginated=False):
         chosen = st.multiselect("Filter activity by exam",exams)
         if chosen:
             records = [r for r in records if r.get("exam") in chosen]
+    records = filters(records, "activity")
     def numbers(key):
         return [s[key] for s in records if s.get(key) is not None]
     def avg(key):
@@ -56,11 +60,14 @@ def render(records,profiles,demo, *, paginated=False):
     pending = sum(s["status"] in ("Pending review","Needs clarification","Technical issue") for s in records)
     people = len({s["candidate_id"] for s in records}) if demo else len(profiles)
     counts = numbers("raw_event_count")
-    cards([("users","Sample candidates" if demo else "Registered candidates",people),
-           ("sessions","Examination sessions",len(records)),("clock","Awaiting review",pending),
-           ("pulse","Recorded observations",int(sum(counts)) if counts else None)])
+    metrics = [("sessions", "Reports", len(records)), ("clock", "Requiring review", pending),
+               ("review", "Reviewed", sum(record["status"] == "Reviewed" for record in records)),
+               ("pulse", "Recorded observations", int(sum(counts)) if counts else None)]
+    if not institutional:
+        metrics.insert(0, ("users", "Sample candidates" if demo else "Registered candidates", people))
+    cards(metrics)
     if not records:
-        st.info("No sessions yet. Register a candidate or add session reports to the reports folder.")
+        st.info("No reports match this view.")
         return
     events = [e for s in records for e in s["timeline"]]
     starts = [local_clock(s["started_at"]) for s in records if s.get("started_at")]
@@ -76,7 +83,7 @@ def render(records,profiles,demo, *, paginated=False):
     with left:
         chart(0,"Sessions over time",dict(sorted(dates.items())),"line")
     with right:
-        chart(1,"Observations by type",Counter(e["event"] for e in events),"ring")
+        chart(1,"Review status",Counter(s["status"] for s in records),"ring")
     evidence = numbers("evidence_count")
     cards([("image","Available images",0 if demo else sum(evidence) if evidence else None),
            ("clock","Mean total elapsed",clock(avg("session_duration_s"))),
@@ -86,6 +93,7 @@ def render(records,profiles,demo, *, paginated=False):
     with st.expander("Observation analysis & calibration"):
         a,b = st.columns(2)
         with a:
+            chart(6,"Observations by type",Counter(e["event"] for e in events),"ring")
             scores = [min(9,int(e["confidence"]*10)) for e in events if e["event"]=="Phone Detected" and e.get("confidence") is not None]
             chart(2,"Phone confidence", {f"{i*10}–{(i+1)*10}%":scores.count(i) for i in sorted(set(scores))})
             chart(3,"Review priorities", Counter(e["priority"] for e in events if e.get("priority")),"ring")

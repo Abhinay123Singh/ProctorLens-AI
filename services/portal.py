@@ -13,8 +13,15 @@ from . import registry
 from .institution_db import InstitutionStore, Transaction, migrate as migrate_institution
 
 ADMIN, STAFF, STUDENT = "Administrator", "Examiner", "Candidate"
+SIGN_IN_FAILURE = "Sign-in failed. Check your credentials or try again in 15 minutes."
 HASH = PasswordHasher()
 DUMMY = HASH.hash(secrets.token_hex())
+
+
+class AlreadyInitialized(ValueError):
+    """The workspace already has provisioned accounts."""
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS institution(id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accounts(
@@ -107,7 +114,7 @@ def setup(root,org,email,password):
     with connection(root) as db:
         begin(db)
         if db.execute("SELECT 1 FROM accounts").fetchone():
-            raise ValueError("Setup already completed.")
+            raise AlreadyInitialized("Setup already completed.")
         db.execute("INSERT INTO institution VALUES(1,?)",(clean("Institution",org),))
         account(db,email,password,ADMIN)
         audit(db, address(email), "administrator_bootstrapped", "institution")
@@ -116,18 +123,17 @@ def digest(token):
     return sha256(token.encode()).hexdigest()
 
 def login(root,email,password):
-    email = email.strip().casefold()[:320]
+    email = email.strip().casefold()
     with connection(root) as db:
         begin(db)
         now = time.time()
-        user = db.execute("SELECT * FROM accounts WHERE email=? AND enabled=1",(email,)).fetchone()
+        user = db.execute("SELECT * FROM accounts WHERE email=? AND enabled=1",
+                          (email if len(email) <= 320 else "",)).fetchone()
         # Invalid identities share one bucket to bound Argon2 work and attempts storage.
         rate_key = email if user else ""
         rate = db.execute("SELECT * FROM attempts WHERE email=?", (rate_key,)).fetchone()
         if rate and now-rate["since"]<900 and rate["failures"]>=5:
-            if isinstance(db, Transaction):
-                raise ValueError("Sign-in failed. Check your credentials or retry in 15 minutes.")
-            raise ValueError("Too many attempts. Try again after 15 minutes.")
+            raise ValueError(SIGN_IN_FAILURE)
         try:
             valid = HASH.verify(user["digest"] if user else DUMMY,password[:257])
         except VerificationError:
@@ -147,9 +153,7 @@ def login(root,email,password):
             db.execute("UPDATE attempts SET since=?,failures=? WHERE email=?", (since, failures, rate_key))
         else:
             db.execute("INSERT INTO attempts VALUES(?,?,?)", (rate_key, since, failures))
-    if isinstance(root, InstitutionStore):
-        raise ValueError("Sign-in failed. Check your credentials or retry in 15 minutes.")
-    raise ValueError("Sign-in failed. Check your email and password.")
+    raise ValueError(SIGN_IN_FAILURE)
 
 def logout(root,token):
     with connection(root) as db:

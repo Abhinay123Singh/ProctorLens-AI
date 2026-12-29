@@ -85,7 +85,7 @@ class ExamVideoProcessor:
         self.ended = Event()
         self.stopping = Event()
         self.media_ended = Event()
-        self.reconnect = reconnect and institutional is None
+        self.reconnect = reconnect or institutional is not None
         self.recover_setup = recover_setup
         self.connection_lost_at = None
         self.camera_retry_until = None
@@ -311,6 +311,7 @@ class ExamVideoProcessor:
                 "started": self.started,
                 "ended": self.ended.is_set(),
                 "remaining": self.pipeline.remaining(now) if active else None,
+                "elapsed": max(0, int(now - self.pipeline.start_time)) if active else None,
                 "end_reason": self.end_reason,
                 "error": self.error,
                 "summary": self.summary,
