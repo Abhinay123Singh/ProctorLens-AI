@@ -115,9 +115,18 @@ class HandTracker:
             landmarks[5]
         )
 
+        # An extended thumb lies on the index-finger side of the palm.
+        # This also works when the hand rotates or the image is mirrored.
+        thumb_side = sum(
+            (getattr(landmarks[4], axis) - getattr(landmarks[5], axis))
+            * (getattr(landmarks[5], axis) - getattr(landmarks[17], axis))
+            for axis in ("x", "y", "z")
+        )
+
         if (
             thumb_angle > 140
             and thumb_distance > palm_size * 0.45
+            and thumb_side > 0
         ):
             fingers.append(1)
         else:
@@ -150,12 +159,12 @@ class HandTracker:
 
             tip_distance = self.calculate_distance(
                 landmarks[tip],
-                landmarks[0]
+                landmarks[mcp]
             )
 
             pip_distance = self.calculate_distance(
                 landmarks[pip],
-                landmarks[0]
+                landmarks[mcp]
             )
 
             if (
@@ -170,7 +179,7 @@ class HandTracker:
         return fingers
 
     # Detect hands from camera frame
-    def detect_hands(self, frame, timestamp_ms):
+    def detect_hands(self, frame, timestamp_ms, *, mirrored=True):
 
         rgb_frame = cv2.cvtColor(
             frame,
@@ -196,9 +205,8 @@ class HandTracker:
         ):
 
             # Identify left or right hand
-            hand_label = (
-                result.handedness[index][0].category_name
-            )
+            category = result.handedness[index][0] if result.handedness[index] else None
+            hand_label = self.hand_label(category, mirrored=mirrored)
 
             # Use 3D world landmarks
             world_landmarks = (
@@ -284,6 +292,18 @@ class HandTracker:
             )
 
         return frame, hand_data
+
+    @staticmethod
+    def hand_label(category, *, mirrored=True):
+        """MediaPipe assumes selfie images. Avoid an uncertain side label."""
+        if category is None or category.score < 0.6:
+            return "Unknown"
+        label = category.category_name
+        if label not in ("Left", "Right"):
+            return "Unknown"
+        if not mirrored:
+            return "Right" if label == "Left" else "Left"
+        return label
 
     # Release model resources
     def close(self):

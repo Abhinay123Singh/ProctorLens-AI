@@ -113,6 +113,11 @@ class PhoneDetector:
         self._retry_next = False
         if boxes and boxes[0][1] >= self.confirm_threshold:
             self._retry = None
+            # If the next full-frame pass misses a small phone, search the
+            # preceding location once while its anchor is still fresh.
+            if self.prompt_retry and not retry_now:
+                self._retry = ("previous", None)
+                self._retry_next = True
         elif cycle % 3 == 0 or retry_now:
             view, label, resolution, offset, rotation, key = fallback(
                 frame, original, cycle, anchor, self._regions, self._retry,
