@@ -115,6 +115,20 @@ class V4Tests(unittest.TestCase):
         d._observe([(b, .91)], 1.6, "replay")
         self.assertFalse(d.boxes)
 
+    def test_browser_retries_previous_location_after_full_frame_hit(self):
+        d = self.d
+        d.prompt_retry = True
+        d.model.side_effect = [prediction(.76), prediction(), prediction(.73)]
+        first, _ = d._infer(self.frame, 1, None)
+        assert d._retry_next
+        d._observe(first, 1, "first")
+        second, _ = d._infer(self.frame, 2, d._anchor)
+        assert d._result[0] == "Previous Location"
+        assert not d._retry_next
+        d._observe(second, 1.3, "second")
+        assert d.model.call_count == 3
+        assert len(d.events) == 1
+
     def test_analytics_and_review(self):
         for stamp in (1, 1.3, 1.6):
             self.d._observe([([1, 1, 20, 20], .41378)], stamp, "10:05:01")

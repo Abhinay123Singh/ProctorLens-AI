@@ -59,6 +59,15 @@ Gitleaks found zero leaks in repository history and the Phase 20 changes. The st
 
 The browser tests used generated video. Physical camera acceptance and authenticated hosted verification remain open. Signed-out requests to both deployments redirect to Streamlit sign-in.
 
+## Finalization checks (2026-12-29)
+
+- Both original Phase 20 revisions have local recovery branches: `backup/phase20-finalization-fullstack` and `backup/phase20-finalization-webcam`.
+- Hand labels now distinguish low-confidence results and explicitly support mirrored input. Finger geometry uses the finger's own base joint and checks the thumb's position relative to the palm. Browser phone inference can retry the previous location on the next independent sample after a strong full-frame detection. The existing confirmation threshold and single inference worker remain in use.
+- The fullstack regression suite passed 190 tests and 18 subtests. The webcam suite passed 161 tests and 21 subtests, including the added hand geometry and intermittent phone regressions.
+- The generated-camera Chrome harness passed paused and detached preview recovery, the two-attempt limit and manual resume, temporary input interruption, calibration pause/resume, manual stop, timer expiry, repeated trial cleanup and peer replacement with the same timer and report. The observed ICE connection was direct loopback UDP.
+- A local DirectShow probe opened camera index 0 twice and released it after each attempt. Each three-second capture returned three valid frames. This confirms startup and reopening at the capture layer. Physical browser preview, calibration, sustained capture quality and live relay acceptance still require an interactive trial.
+- PyPI still reports Pillow 13.0.0 as its latest release. The upstream advisory identifies 13.1.0 as the first patched release, so the strict audit cannot pass with the currently published packages. Upgrade the shared `requirements-dashboard.txt` Pillow lower bound to 13.1.0 when the compatible wheels are published, then repeat CI and reboot both Streamlit apps.
+
 ## Hosted acceptance
 
 1. In the Streamlit owner workspace, confirm the [webcam app](https://proctorlens-ai.streamlit.app/) uses `feature/cloud-webcam` and `cloud/app.py`. Confirm the [dashboard](https://proctorlens-ai-dashboard.streamlit.app/) uses `feature/fullstack-cloud-deployment` and `institution/app.py` in demo mode. Keep the existing Turnix server secrets. Compare the displayed source revision with the published GitHub branch tip and inspect **Manage app** logs after the next cold start.
