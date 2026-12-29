@@ -39,4 +39,4 @@ else:
     if required or release_requires_revision(st.context.headers.get("Host", "")):
         st.error("The exact source revision must be available before starting a hosted trial.")
         st.stop()
-browser_monitor.render(cloud=True)
+browser_monitor.render(cloud=True, source_revision=revision)

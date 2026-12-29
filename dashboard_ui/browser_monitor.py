@@ -328,8 +328,8 @@ class BrowserTransport:
         return self.confirmed
 
 
-def prepare_camera(*, cloud=False, alternate=False, long_running=False):
-    constraints = camera_constraints()
+def prepare_camera(*, cloud=False, alternate=False, long_running=False, reduced=False):
+    constraints = camera_constraints(reduced=reduced)
     cache = turnix_cache() if setting("PL_TURN_PROVIDER") == "turnix" else None
     config = rtc_configuration(cloud=cloud, long_running=long_running)
     if alternate:
@@ -380,7 +380,7 @@ def completion(status, transport, *, institutional=False, can_reset_setup=False)
                                mime="application/json", on_click="ignore")
 
 
-def render(*, cloud=False):
+def render(*, cloud=False, source_revision=None):
     from cloud_models import ModelUnavailable
     from video_processor import ExamVideoProcessor, MonitoringStartupError, TrialBusyError
 
@@ -407,13 +407,16 @@ def render(*, cloud=False):
         minutes = st.number_input("Examination duration (minutes)", min_value=1, max_value=10, value=3)
         alternate_relay = cloud and st.checkbox("Try alternate TCP/TLS camera relay",
                                                help="Use another configured route if the normal connection timed out. Uses the existing relay credential.")
+        reduced = cloud and st.checkbox("Lower camera bandwidth (480 × 360)",
+                                        help="Try this on unstable networks before starting. It keeps the selected relay route and may reduce detail in the image.")
         if st.button("Start browser examination", type="primary", disabled=not consent):
             try:
-                transport = prepare_camera(cloud=cloud, alternate=alternate_relay)
+                transport = prepare_camera(cloud=cloud, alternate=alternate_relay, reduced=reduced)
                 logger.info("Browser camera ICE configuration: TURN configured=%s", has_turn(transport.config["iceServers"]))
                 with st.spinner("Preparing monitoring models…"):
                     st.session_state.browser_processor = ExamVideoProcessor(
-                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True)
+                        ROOT, consent=consent, minutes=int(minutes), cloud=cloud, reconnect=True,
+                        source_revision=source_revision)
                     st.session_state.browser_transport = transport
             except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
                 st.error(str(error))
@@ -583,6 +586,8 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                     if status["phone_latency_ms"] is not None:
                         st.text(f"Mean phone inference {status['phone_latency_ms']:.1f} ms")
                     st.text(f"Input gaps {status['input_gaps']} · {status['gap_seconds']:.1f} seconds")
+                    st.text(f"Processing gaps {status['processing_gap_count']} · {status['processing_gap_s']:.1f} seconds")
+                    st.html('<p data-preview-diagnostics>Waiting for browser playback diagnostics.</p>')
                     st.text("First frame decoded" if status["started"] else "Waiting for first decoded frame")
                     st.text("Camera route retry used" if transport.retry_used else "Camera route retry available"
                             if transport.cache else "Browser camera restart available while recovering")

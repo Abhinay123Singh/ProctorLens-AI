@@ -174,6 +174,16 @@ st.write(len(config['iceServers']))
             with self.assertRaisesRegex(ValueError, "PL_WEBRTC_FPS"):
                 browser_monitor.camera_constraints()
 
+    def test_reduced_capture_keeps_the_selected_ice_route(self):
+        config = {"iceServers": []}
+        with patch.object(browser_monitor, "setting", return_value=None), \
+                patch.object(browser_monitor, "rtc_configuration", return_value=config):
+            transport = browser_monitor.prepare_camera(cloud=True, reduced=True)
+        self.assertIs(transport.config, config)
+        self.assertEqual(transport.media_constraints["video"]["width"]["max"], 480)
+        self.assertEqual(transport.media_constraints["video"]["height"]["max"], 360)
+        self.assertFalse(transport.media_constraints["audio"])
+
 
 if __name__ == "__main__":
     # Loopback integration fixture. The browser still uses real WebRTC and the
