@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 from types import SimpleNamespace
 import unittest
@@ -162,6 +163,63 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertIn("timed out", processor.status()["end_reason"])
         self.assertIsNone(processor.status()["summary"])
         self.face.close.assert_called_once()
+
+    def test_browser_callback_keeps_one_pending_frame_when_analysis_is_busy(self):
+        processor = self.processor()
+        entered, release, second = Event(), Event(), Event()
+        seen = []
+        original = processor.recv
+
+        def slow_analysis(frame, **kwargs):
+            seen.append(frame.pts)
+            if len(seen) == 1:
+                entered.set()
+                self.assertTrue(release.wait(3))
+            result = original(frame, **kwargs)
+            if len(seen) == 2:
+                second.set()
+            return result
+
+        with patch.object(processor, "recv", side_effect=slow_analysis):
+            try:
+                self.assertIs(processor.offer_frame(self.frame(pts=1)), processor.waiting_preview)
+                self.assertTrue(entered.wait(3))
+                self.assertFalse(processor.status()["started"])
+                processor.offer_frame(self.frame(pts=2))
+                processor.offer_frame(self.frame(pts=3))
+                self.assertEqual(processor.pending_frame[1].pts, 3)
+            finally:
+                release.set()
+            self.assertTrue(second.wait(3))
+        processor.stop()
+        self.assertEqual(seen, [1, 3])
+        self.assertEqual(processor.summary["dropped_input_frames"], 1)
+        self.assertEqual(processor.summary["frame_gaps"], 0)
+
+    def test_input_can_recover_after_twelve_second_gap_without_a_new_exam(self):
+        processor = self.processor()
+        processor.reconnect = True
+        processor.recv(self.frame())
+        session = processor.pipeline.analytics.session_id
+        with processor.control_lock:
+            processor.pipeline.start_time -= 12
+            processor.pipeline.analytics.start -= 12
+            processor.first_input = processor.last_input = time.monotonic() - 12
+        resumed = Event()
+        original = processor.recv
+
+        def process_recovered_frame(frame, **kwargs):
+            result = original(frame, **kwargs)
+            resumed.set()
+            return result
+
+        with patch.object(processor, "recv", side_effect=process_recovered_frame):
+            processor.offer_frame(self.frame(pts=2))
+            self.assertTrue(resumed.wait(3))
+        processor.stop()
+        self.assertEqual(processor.summary["session_id"], session)
+        self.assertEqual(processor.summary["frame_gaps"], 1)
+        self.assertGreaterEqual(processor.summary["frame_gap_s"], 12)
 
     def test_frame_stall(self):
         processor = self.processor()

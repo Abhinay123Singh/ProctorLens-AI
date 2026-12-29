@@ -307,6 +307,14 @@ class BrowserTransport:
                 and self.stop_sent_at is not None and now - self.stop_sent_at >= PEER_CLOSE_GRACE_SECONDS
                 and self.idle_without_tracks())
 
+    def can_return(self, status, now=None):
+        now = time.monotonic() if now is None else now
+        return self.can_reset_setup(status, now) or (
+            status["ended"] and self.stop_sent_at is not None and self.idle_since is not None
+            and now - max(self.stop_sent_at, self.idle_since) >= 10
+            and self.idle_without_tracks()
+        )
+
     def shutdown_confirmed(self, status, now=None):
         now = time.monotonic() if now is None else now
         # The frontend reports idle at STOPPING, before its delayed peer close.
@@ -448,8 +456,6 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
             refresh_for_retry or ((transport.context is None or transport.idle_without_tracks())
                                   and (lease is None or lease.needs_refresh()))):
         try:
-            if refresh_for_retry:
-                transport.cache.discard()
             transport.refresh()
             if refresh_for_retry:
                 transport.media_constraints = camera_constraints(reduced=True)
@@ -504,7 +510,8 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                 can_reset_setup = transport.can_reset_setup(status)
                 completion(status, transport, institutional=institutional, can_reset_setup=can_reset_setup)
                 retry_report(status)
-                if st.button(reset_label, disabled=not can_reset_setup):
+                if st.button(reset_label, disabled=not transport.can_return(status) or
+                             (institutional and status["storage_pending"])):
                     reset()
                     st.rerun()
             else:
@@ -526,9 +533,9 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                 elif transport.retry_ready and (status["reconnecting"] or not status["started"]):
                     st.info("Camera route prepared with lower video resolution. Select Start camera in the video area.")
                 elif (transport.cache and not transport.retry_used and (not institutional or not status["started"])
-                      and (status["reconnecting"] or status["frame_stalled"] or
-                           not status["started"] and status["recovery_seconds"] <= 33)):
-                    st.warning("If the preview is blank or frozen, retry on a new camera connection.")
+                      and (status["reconnecting"] or status["input_stalled"] or
+                           not status["received_frames"] and status["recovery_seconds"] <= 33)):
+                    st.warning("Camera input is delayed. You can try another camera connection.")
                     if st.button("Retry camera connection"):
                         transport.request_retry(processor)
                         st.rerun()
@@ -541,13 +548,17 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                                 f"({status['recovery_seconds']}s left). The exam timer has not started.")
                     else:
                         st.info("Select Start camera in the video area and allow camera access when prompted.")
+                        st.caption("If access is blocked, allow the camera in your browser’s site settings. "
+                                   "If the camera is busy, close other apps or tabs that use it, then select Start camera again.")
                     if remote and not has_turn(transport.config["iceServers"]):
                         st.caption("Some remote networks require a TURN camera relay. Contact the deployment "
                                    "operator if the preview does not connect.")
-                elif status["reconnecting"] or status["frame_stalled"]:
+                elif status["reconnecting"] or status["input_stalled"]:
                     st.warning(f"Camera frames stopped arriving. Waiting for the connection to recover "
                                f"({status['recovery_seconds']}s left)." +
                                (" The examination timer continues." if processor.reconnect else ""))
+                elif status["frame_stalled"]:
+                    st.warning("Camera frames are arriving. Analysis is catching up on the latest frame.")
                 elif status["calibration_active"]:
                     st.progress(status["calibration_progress"], text=status["calibration_message"])
                     st.caption("Countdown paused during calibration.")
@@ -562,6 +573,19 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                 if status["started"] and not (status["reconnecting"] or status["frame_stalled"]):
                     fps = status["processed_fps"]
                     st.caption("Camera connected · Monitoring" + (f" · {fps:.1f} processed FPS" if fps is not None else ""))
+                st.html(f'<span data-camera-input="{"flowing" if status["received_frames"] and not status["input_stalled"] else "waiting"}" hidden></span>')
+                with st.expander("Camera diagnostics"):
+                    st.html('<p data-camera-permission>Camera permission status is unavailable.</p>')
+                    incoming = status["incoming_fps"]
+                    processed = status["processed_fps"]
+                    if incoming is not None:
+                        st.text(f"Incoming average {incoming:.1f} FPS · Processed average {processed or 0:.1f} FPS")
+                    if status["phone_latency_ms"] is not None:
+                        st.text(f"Mean phone inference {status['phone_latency_ms']:.1f} ms")
+                    st.text(f"Input gaps {status['input_gaps']} · {status['gap_seconds']:.1f} seconds")
+                    st.text("First frame decoded" if status["started"] else "Waiting for first decoded frame")
+                    st.text("Camera route retry used" if transport.retry_used else "Camera route retry available"
+                            if transport.cache else "Browser camera restart available while recovering")
         status = processor.status()
         if not initial_render and (transport.shutdown_confirmed(status) or transport.retry_settled()
                                    or status["stopping"] and transport.stop_sent_at is None):
@@ -574,10 +598,10 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
         transport.request_shutdown()
     retry_peer = transport.retry_ready
 
-    async def receive_frames(frames):
+    def receive_frame(frame):
         if transport.retry_at is not None or retry_peer != transport.retry_ready:
-            return []
-        return await processor.recv_queued(frames)
+            return processor.waiting_preview
+        return processor.offer_frame(frame)
 
     try:
         with st.container(key="annotated-camera"):
@@ -591,10 +615,10 @@ def render_active(processor, transport, reset, *, institutional=False, remote=Fa
                 # An automatic True on initial mount can start multiple peers before
                 # the frontend has moved out of its initial STOPPED state.
                 desired_playing_state=False if status["stopping"] or transport.retry_at is not None else None,
-                queued_video_frames_callback=receive_frames,
+                video_frame_callback=receive_frame,
                 on_video_ended=lambda: processor.on_ended() if retry_peer == transport.retry_ready else None,
                 on_change=lambda: transport.on_change(processor) if retry_peer == transport.retry_ready else None,
-                async_processing=True,
+                async_processing=False,
                 sendback_audio=False,
                 video_html_attrs={"autoPlay": True, "muted": True, "playsInline": True, "controls": False,
                                   "style": {"width": "100%", "height": "auto", "aspectRatio": "7 / 3",

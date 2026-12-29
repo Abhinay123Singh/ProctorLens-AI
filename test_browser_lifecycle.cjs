@@ -7,6 +7,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const institutional = Boolean(process.env.PL_TEST_BROWSER_FIXTURE);
+const benchmarkMinutes = process.env.PL_BROWSER_TEST_DURATION ? Number(process.env.PL_BROWSER_TEST_DURATION) : 0;
+if (process.env.PL_BROWSER_TEST_DURATION && (!([1, 3, 5].includes(benchmarkMinutes)) || institutional)) {
+    throw Error('Generated-camera measurements require a standalone trial of 1, 3 or 5 minutes');
+}
 const appUrl = process.env.PL_TEST_BROWSER_URL || 'http://127.0.0.1:8502';
 if (!['127.0.0.1', 'localhost'].includes(new URL(appUrl).hostname)) {
     throw Error('Generated-camera checks require a loopback workspace');
@@ -61,6 +65,7 @@ async function clickCameraControl(label, timeout = 45000) {
     await evaluate(`(() => {
         const button = ${control};
         button.ownerDocument.defaultView.frameElement.scrollIntoView({block: 'center'});
+        if (${JSON.stringify(label)} === 'Start camera') window.__plMedia.startClickedAt = performance.now();
         button.click();
     })()`);
 }
@@ -76,7 +81,7 @@ async function videoCounters() {
         const incoming = stats.find(item => item.type === 'inbound-rtp' && item.kind === 'video');
         const {width, height} = window.__plMedia.tracks.at(-1).getSettings();
         return {width, height, time: incoming.timestamp, sent: out.bytesSent, received: incoming.bytesReceived,
-                frames: incoming.framesDecoded};
+                frames: incoming.framesDecoded, sentFrames: out.framesSent};
     })()`);
 }
 
@@ -100,9 +105,12 @@ async function openTrial() {
     const numberInput = "document.querySelector('[data-testid=stNumberInput]')";
     if (!institutional) await until('trial duration', () => evaluate(`!!${numberInput}?.querySelector('input')`));
     const current = institutional ? 1 : await evaluate(numberInput + ".querySelector('input').value");
-    for (let duration = Number(current); duration > 1; duration--) {
-        await evaluate(numberInput + ".querySelector('button').click()");
-        await until('duration decreased', () => evaluate(numberInput + ".querySelector('input').value === " + JSON.stringify(String(duration - 1))), 10000);
+    const target = benchmarkMinutes || 1;
+    for (let duration = Number(current); duration !== target;) {
+        const step = duration < target ? 1 : -1;
+        await evaluate(numberInput + ".querySelectorAll('button')[" + (step > 0 ? 1 : 0) + "].click()");
+        duration += step;
+        await until('duration changed', () => evaluate(numberInput + ".querySelector('input').value === " + JSON.stringify(String(duration))), 10000);
         await sleep(400);
     }
     await evaluate("document.querySelector('input[type=checkbox]').click()");
@@ -114,10 +122,18 @@ async function openTrial() {
 async function startTrial() {
     await openTrial();
     await until('active examination', () => enabled('Calibrate'), 65000);
-    await until('annotated stream', () => evaluate(`Array.from(document.querySelectorAll('iframe')).some(f=>{
-        try { const v=f.contentDocument.querySelector('video'); return v && v.videoWidth===1120 && v.currentTime>0; }
-        catch { return false; }
-    })`));
+    await until('visible annotated stream', () => evaluate(`(() => {
+        const iframe = document.querySelector('iframe[title*="webrtc"]');
+        const video = iframe?.contentDocument?.querySelector('video');
+        if (!video || video.videoWidth !== 1120 || video.paused || video.currentTime <= 0) return false;
+        const canvas = document.createElement('canvas');
+        canvas.width = 24;
+        canvas.height = 8;
+        const drawing = canvas.getContext('2d', {willReadFrequently: true});
+        drawing.drawImage(video, 640, 0, 288, 64, 0, 0, canvas.width, canvas.height);
+        return drawing.getImageData(0, 0, canvas.width, canvas.height).data.some((value, index) => index % 4 !== 3 && value > 45);
+    })()`));
+    await evaluate('window.__plMedia.firstAnnotatedMs = performance.now() - window.__plMedia.startClickedAt');
     assert.equal(await evaluate(`${button('Stop Examination')}.getBoundingClientRect().top <
         document.querySelector('iframe[title*="webrtc"]').getBoundingClientRect().top`), true);
     const state = await media();
@@ -131,15 +147,20 @@ async function annotatedFrames() {
         try {
             const video = f.contentDocument.querySelector('video');
             if (video?.videoWidth !== 1120 || video.paused) return 0;
+            const bounds = f.getBoundingClientRect();
+            if (bounds.bottom <= 0 || bounds.top >= innerHeight) f.scrollIntoView({block: 'center'});
             const counters = window.__plMedia.presentedFrames ||= new WeakMap();
-            if (!counters.has(video)) counters.set(video, {frames: 0, request: undefined});
-            const counter = counters.get(video);
-            if (counter.request !== undefined) video.cancelVideoFrameCallback(counter.request);
-            counter.request = video.requestVideoFrameCallback(() => {
-                counter.frames++;
-                counter.request = undefined;
-            });
-            return counter.frames;
+            if (!counters.has(video)) {
+                const counter = {frames: 0};
+                const observe = () => {
+                    if (!video.isConnected) return;
+                    counter.frames++;
+                    video.requestVideoFrameCallback(observe);
+                };
+                counters.set(video, counter);
+                video.requestVideoFrameCallback(observe);
+            }
+            return counters.get(video).frames;
         } catch { return 0; }
     }).find(count => count > 0) || 0`);
 }
@@ -168,10 +189,26 @@ async function checkPreviewRecovery() {
         assert.deepEqual(await media(), {tracks: ['live'], peers: ['connected']});
         console.log(`PASS: ${fault} recovered on the existing peer while annotated RTP continued`);
     }
+    await until('steady playback restores the recovery budget', () => evaluate(
+        "document.querySelector('[data-camera-preview-status]')?.dataset.previewAttempts === '0'"), 14000);
     await evaluate(`${video}.pause()`);
+    await until('automatic recovery budget resets after steady playback', () => evaluate(`!${video}.paused`), 6000);
+    await evaluate(`(() => {
+        const video = ${video};
+        window.__plMedia.playPreview = video.play;
+        window.__plMedia.previewAutoplay = video.autoplay;
+        video.autoplay = false;
+        video.play = () => Promise.reject(new Error('Simulated playback failure'));
+        video.pause();
+    })()`);
     await until('automatic retry budget ends with a visible manual control', () => evaluate(
-        "document.querySelector('[data-camera-preview-status]:not([hidden]) button') !== null"), 6000);
+        "document.querySelector('[data-camera-preview-status]:not([hidden]) button:not([hidden])') !== null"), 14000);
     assert.equal(await evaluate(`${video}.paused`), true);
+    await evaluate(`(() => {
+        const video = ${video};
+        video.play = window.__plMedia.playPreview;
+        video.autoplay = window.__plMedia.previewAutoplay;
+    })()`);
     await click('Resume preview');
     await until('manual playback starts', () => evaluate(`!${video}.paused`), 6000);
     const manual = await annotatedFrames();
@@ -299,14 +336,14 @@ async function run() {
         await openTrial();
         assert.equal(await enabled('Calibrate'), false);
         await click('Retry camera connection');
-        await until('fresh camera route', () => evaluate("document.body.innerText.includes('Camera route prepared')"), 15000);
+        await until('alternate camera route', () => evaluate("document.body.innerText.includes('Camera route prepared')"), 15000);
         await evaluate('delete window.__plMedia.startupError');
         await clickCameraControl('Start camera', 8000);
         await until('replacement peer delivers camera frames', () => enabled('Calibrate'), 20000);
         const active = await media();
         assert.equal(active.tracks.length, 1);
         assert.ok(active.peers.slice(0, -1).every(state => state === 'closed'));
-        assert.equal(await evaluate("window.__plMedia.peers.at(-1).getConfiguration().iceServers[0].username"), 'mock-turnix-2');
+        assert.equal(await evaluate("window.__plMedia.peers.at(-1).getConfiguration().iceServers[0].username"), 'mock-turnix-1');
         const delivered = await annotatedFrames();
         await until('annotated frames advance after retry', async () => (await annotatedFrames()) > delivered + 5, 8000);
         if (process.env.PL_BROWSER_TEST_NETWORK_SAMPLE === '1') {
@@ -323,12 +360,13 @@ async function run() {
         }
         await click('Stop Examination');
         await verifyShutdown(active.tracks.length, active.peers.length);
-        console.log('PASS: first-frame retry acquired fresh mock Turnix credentials, restored the preview and closed media');
+        console.log('PASS: first-frame retry reused valid mock Turnix credentials, restored the preview and closed media');
         return;
     }
     if (!institutional && process.env.PL_BROWSER_TEST_STARTUP_FAILURES === '1') {
         await checkCameraStartupFailure('NotAllowedError', 'Test permission denied');
         await checkCameraStartupFailure('NotFoundError', 'Test camera missing');
+        await checkCameraStartupFailure('NotReadableError', 'Test camera already in use');
         await evaluate('delete window.__plMedia.startupError');
         const retry = await startTrial();
         await click('Stop Examination');
@@ -339,6 +377,42 @@ async function run() {
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
     console.log('Selected ICE path (candidate types and protocol only)', await icePath());
+    if (benchmarkMinutes) {
+        const started = Date.now();
+        const initial = await videoCounters();
+        let last = initial;
+        const rates = [];
+        while (Date.now() - started < benchmarkMinutes * 60000 + 15000) {
+            await sleep(4000);
+            if ((await media()).peers.at(-1) !== 'connected') break;
+            const current = await videoCounters();
+            const seconds = (current.time - last.time) / 1000;
+            if (seconds > 0) rates.push((current.frames - last.frames) / seconds);
+            last = current;
+        }
+        assert.ok(rates.length, 'sampled frame rate');
+        await verifyShutdown(1, 1);
+        assert.ok(await evaluate("document.body.innerText.includes('Time limit reached')"));
+        await cdp('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: profile});
+        await click('Download JSON report');
+        const reports = () => fs.readdirSync(profile).filter(name => /^browser_trial_.*\.json$/.test(name));
+        await until('one downloaded report', () => reports().length === 1, 10000);
+        const report = JSON.parse(fs.readFileSync(path.join(profile, reports()[0]), 'utf8'));
+        assert.equal(report.planned_duration_s, benchmarkMinutes * 60);
+        assert.equal(report.end_reason, 'Time limit reached');
+        assert.equal(report.browser_camera_consent, true);
+        assert.equal(report.automatic_evidence_consent, false);
+        const seconds = (last.time - initial.time) / 1000;
+        console.log('Generated-camera measurement', JSON.stringify({
+            minutes: benchmarkMinutes, sampledSeconds: seconds,
+            sentFps: (last.sentFrames - initial.sentFrames) / seconds,
+            annotatedFps: (last.frames - initial.frames) / seconds, lowestSampleFps: Math.min(...rates),
+            processedFps: report.average_webcam_fps, phoneLatencyMs: report.average_phone_latency_ms,
+            firstAnnotatedMs: await evaluate('window.__plMedia.firstAnnotatedMs'),
+            gaps: report.frame_gaps, gapSeconds: report.frame_gap_s,
+        }));
+        return;
+    }
     if (process.env.PL_BROWSER_TEST_RECONNECT === '1') {
         await sleep(2500);
         const remaining = () => evaluate(String.raw`document.body.innerText.match(/Remaining\s+(\d{2}):(\d{2})/)?.slice(1)

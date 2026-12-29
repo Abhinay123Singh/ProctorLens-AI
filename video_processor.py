@@ -1,5 +1,6 @@
 """Session-scoped WebRTC adapter for the shared monitoring pipeline."""
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import time
@@ -17,6 +18,7 @@ from monitoring_pipeline import MonitoringPipeline
 _browser_capacity = BoundedSemaphore(1)
 logger = logging.getLogger(__name__)
 FRAME_GAP_SECONDS = 2
+REPORT_GAP_SECONDS = 1
 FRAME_TIMEOUT_SECONDS = 10
 FIRST_FRAME_TIMEOUT_SECONDS = 45
 RECONNECT_TIMEOUT_SECONDS = 20
@@ -101,10 +103,24 @@ class ExamVideoProcessor:
         self.last_frame = None
         self.first_frame = None
         self.processed_frames = 0
+        self.frame_worker = None
+        self.processing = False
+        self.pending_frame = None
+        self.frame_generation = 0
+        self.last_input = None
+        self.first_input = None
+        self.received_frames = 0
+        self.dropped_frames = 0
+        self.input_gaps = []
+        self.processing_ms = 0
+        self.retry_used = False
         stage = "preparing model files" if cloud else "loading monitoring models"
         if not _browser_capacity.acquire(blocking=False):
             raise TrialBusyError("A browser examination is already active. Try again when it ends.")
         try:
+            self.waiting_preview = av.VideoFrame.from_ndarray(
+                np.zeros((480, 1120, 3), dtype=np.uint8), format="bgr24")
+            self.latest_preview = self.waiting_preview
             if cloud:
                 model_root = Path(cloud_models.model_cache().name if model_root is None else model_root).resolve()
                 cloud_models.ensure_models(model_root)
@@ -181,11 +197,11 @@ class ExamVideoProcessor:
         return None
 
     def _camera_deadline(self):
-        if self.last_frame is None:
+        if not self.started:
             deadline = self.created + FIRST_FRAME_TIMEOUT_SECONDS
         else:
-            timeout = RECONNECT_TIMEOUT_SECONDS if self.connection_lost_at is not None else FRAME_TIMEOUT_SECONDS
-            deadline = self.last_frame + timeout
+            timeout = RECONNECT_TIMEOUT_SECONDS if self.reconnect else FRAME_TIMEOUT_SECONDS
+            deadline = (self.last_input or self.last_frame or self.created) + timeout
         return max(deadline, self.camera_retry_until or 0)
 
     def request_stop(self, reason="Ended by user", *, interrupted=False):
@@ -205,7 +221,26 @@ class ExamVideoProcessor:
         logger.info("Browser trial ended: %s (first frame received=%s)", self.end_reason, self.started)
         try:
             if self.started:
-                self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted)
+                managed = self.last_input is not None
+                if managed:
+                    gaps = list(self.input_gaps)
+                    if now - self.last_input > REPORT_GAP_SECONDS:
+                        gaps.append((self.last_input, now))
+                    start = self.pipeline.start_time
+                    self.pipeline.analytics.records.extend(
+                        dict(event="Camera interruption", start_s=max(start, begin) - start,
+                             duration=end - max(start, begin))
+                        for begin, end in gaps if end > start
+                    )
+                self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted and not managed)
+                if managed:
+                    interval = now - self.first_input
+                    self.summary.update(
+                        incoming_frames=self.received_frames,
+                        incoming_fps=self.received_frames / interval if interval > 0 else None,
+                        dropped_input_frames=self.dropped_frames,
+                        average_frame_processing_ms=self.processing_ms / self.processed_frames if self.processed_frames else None,
+                    )
                 self.summary["mysql_status"] = "local"
                 self.summary["browser_camera_consent"] = True
                 self.summary["synthetic"] = True
@@ -214,6 +249,11 @@ class ExamVideoProcessor:
         except Exception as error:
             self.error = f"Monitoring finalization failed ({type(error).__name__})."
         finally:
+            with self.control_lock:
+                self.pending_frame = None
+                self.latest_preview = self.waiting_preview
+                if self.frame_worker:
+                    self.frame_worker.shutdown(wait=False, cancel_futures=True)
             _browser_capacity.release()
             self._publish(now, finished=True)
 
@@ -233,6 +273,9 @@ class ExamVideoProcessor:
         with self.control_lock:
             if not self.stopping.is_set() and self.connection_lost_at is None:
                 self.connection_lost_at = time.monotonic()
+                self.frame_generation += 1
+                self.pending_frame = None
+                self.latest_preview = self.waiting_preview
                 self.calibration_requested = False
                 logger.info("Browser camera disconnected. Waiting for frames within the existing deadline.")
         self.wake.set()
@@ -241,9 +284,10 @@ class ExamVideoProcessor:
         """Allow one bounded peer replacement without restarting models or the examination."""
         with self.control_lock:
             now = time.monotonic()
-            if (self.stopping.is_set() or self.camera_retry_until is not None or now >= self._camera_deadline()
+            if (self.stopping.is_set() or self.retry_used or now >= self._camera_deadline()
                     or self.started and not self.reconnect):
                 return False
+            self.retry_used = True
             self.camera_retry_until = now + RECONNECT_TIMEOUT_SECONDS + 5
         return True
 
@@ -286,6 +330,8 @@ class ExamVideoProcessor:
                 "last_frame": self.last_frame,
                 "processed_fps": ((self.processed_frames - 1) / (self.last_frame - self.first_frame))
                 if self.processed_frames >= 3 and self.last_frame - self.first_frame >= 1 else None,
+                "phone_latency_ms": (self.pipeline.phone_detector.total_latency_ms / self.pipeline.phone_detector.completed)
+                if active and self.pipeline.phone_detector.completed else None,
             }
 
     def status(self):
@@ -295,22 +341,76 @@ class ExamVideoProcessor:
             last_frame = self._published["last_frame"]
             now = time.monotonic()
             stalled = last_frame is not None and now - last_frame >= FRAME_GAP_SECONDS
+            input_stalled = self.last_input is not None and now - self.last_input >= FRAME_GAP_SECONDS
             reconnecting = self.connection_lost_at is not None
             deadline = self._camera_deadline()
             return dict(self._published, stopping=self.stopping.is_set(),
                         media_ended=self.media_ended.is_set(),
                         calibration_pending=self.calibration_requested,
                         frame_stalled=stalled,
+                        input_stalled=input_stalled,
+                        received_frames=self.received_frames,
+                        incoming_fps=((self.received_frames - 1) / (self.last_input - self.first_input))
+                        if self.received_frames > 1 and self.last_input - self.first_input >= 1 else None,
+                        input_gaps=len(self.input_gaps),
+                        gap_seconds=sum(end - begin for begin, end in self.input_gaps),
                         reconnecting=reconnecting,
                         recovery_seconds=max(0, int(deadline - now)),
                         can_calibrate=self._published["can_calibrate"] and not stalled and not reconnecting)
 
-    def recv(self, frame):
+    def offer_frame(self, frame):
+        """Keep only the newest pending input. The WebRTC callback never waits for inference."""
+        with self.control_lock:
+            if self.stopping.is_set():
+                return self.waiting_preview
+            now = time.monotonic()
+            if now >= self._camera_deadline():
+                self.wake.set()
+                return self.waiting_preview
+            if self.last_input is None:
+                self.first_input = now
+            elif now - self.last_input > REPORT_GAP_SECONDS:
+                self.input_gaps.append((self.last_input, now))
+            self.last_input = now
+            self.received_frames += 1
+            if self.pending_frame is not None:
+                self.dropped_frames += 1
+            self.pending_frame = (self.frame_generation, frame, now)
+            if not self.processing:
+                if self.frame_worker is None:
+                    self.frame_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="exam-video")
+                self.processing = True
+                self.frame_worker.submit(self._process_pending_frames)
+            return self.latest_preview
+
+    def _process_pending_frames(self):
+        while True:
+            with self.control_lock:
+                work, self.pending_frame = self.pending_frame, None
+                if work is None or self.stopping.is_set():
+                    self.processing = False
+                    return
+            generation, frame, received_at = work
+            if time.monotonic() - received_at > REPORT_GAP_SECONDS:
+                with self.control_lock:
+                    self.dropped_frames += 1
+                continue
+            try:
+                preview = self.recv(frame, generation=generation)
+            except Exception as error:
+                logger.warning("Browser preview generation failed (%s)", type(error).__name__)
+                self.request_stop("Monitoring preview error")
+                return
+            with self.control_lock:
+                if generation == self.frame_generation and not self.stopping.is_set():
+                    self.latest_preview = preview
+
+    def recv(self, frame, *, generation=None):
         """Decode BGR, analyze one frame, and return the annotated preview."""
         with self.lock:
             now = time.monotonic()
             image = None
-            if not self.stopping.is_set():
+            if not self.stopping.is_set() and (generation is None or generation == self.frame_generation):
                 try:
                     reason = self._deadline_reason(now)
                     if reason:
@@ -339,16 +439,19 @@ class ExamVideoProcessor:
                             self.pipeline.request_calibration(now)
                         if lost is not None or (self.last_frame is not None and now - self.last_frame >= FRAME_GAP_SECONDS):
                             self.pipeline.interrupt_calibration(now)
-                        image = self.pipeline.process(pixels)
+                        image = self.pipeline.process(pixels, track_frame_gaps=generation is None)
                         with self.control_lock:
-                            if lost is not None and self.connection_lost_at == lost:
+                            if (lost is not None and self.connection_lost_at == lost
+                                    and (generation is None or generation == self.frame_generation)):
                                 self.connection_lost_at = None
                                 self.media_ended.clear()
+                                self.camera_retry_until = None
                                 logger.info("Decoded camera frames resumed in the existing trial.")
                         self.last_frame = time.monotonic()
                         if self.first_frame is None:
                             self.first_frame = self.last_frame
                         self.processed_frames += 1
+                        self.processing_ms += (self.last_frame - now) * 1000
                         self._publish(self.last_frame)
                 except Exception as error:
                     self.error = f"Browser frame processing failed ({type(error).__name__})."

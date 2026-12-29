@@ -1,62 +1,102 @@
 <div data-camera-preview-status hidden>
   <span role="status">Annotated preview paused.</span>
-  <button type="button">Resume preview</button>
+  <button type="button" hidden>Resume preview</button>
 </div>
 <script>
 (() => {
   const container = document.querySelector('.st-key-annotated-camera');
-  if (!container || container.previewWatchdog) return;
-  container.previewWatchdog = true;
+  if (!container || container.dataset.previewWatchdog) return;
+  container.dataset.previewWatchdog = 'active';
 
   const stallMs = 3000;
+  const healthyMs = 8000;
   const maxAttempts = 2;
-  let video, stream, frameRequest;
-  let lastFrame = performance.now(), lastTime = 0, attempts = 0;
+  const events = new AbortController();
+  let video, stream, frameRequest, lastFrame, healthySince, lastTime, attempts = 0;
+  let cameraPermission;
+
+  Promise.resolve().then(() => navigator.permissions?.query?.({name: 'camera'})).then(permission => {
+    cameraPermission = permission;
+  }).catch(() => {});
 
   function cancelFrameRequest() {
-    if (frameRequest !== undefined) video.cancelVideoFrameCallback(frameRequest);
+    if (frameRequest !== undefined) video?.cancelVideoFrameCallback?.(frameRequest);
     frameRequest = undefined;
+  }
+
+  function progress(now) {
+    if (now - lastFrame >= stallMs || healthySince === undefined) healthySince = now;
+    if (now - healthySince >= healthyMs) attempts = 0;
+    lastFrame = now;
   }
 
   function resume(rebind) {
     cancelFrameRequest();
     lastFrame = performance.now();
-    if (rebind && video.srcObject === stream) video.srcObject = null;
-    if (video.srcObject !== stream) video.srcObject = stream;
-    video.play().catch(() => {});
+    healthySince = undefined;
+    try {
+      if (rebind && video.srcObject === stream) video.srcObject = null;
+      if (video.srcObject !== stream) video.srcObject = stream;
+      Promise.resolve(video.play()).catch(() => {});
+    } catch {
+      // The bounded recovery still leads to the manual control if playback cannot start.
+    }
   }
 
   container.addEventListener('click', event => {
-    if (event.target.matches('[data-camera-preview-status] button') && video && stream) resume(true);
-  });
+    const button = event.target.closest?.('[data-camera-preview-status] button');
+    if (button && video && stream?.getVideoTracks?.()[0]?.readyState === 'live') resume(true);
+  }, {signal: events.signal});
 
   const timer = setInterval(() => {
     if (!container.isConnected) {
       clearInterval(timer);
+      events.abort();
       cancelFrameRequest();
+      video = stream = undefined;
       return;
     }
     const frame = container.querySelector('iframe');
-    const nextVideo = frame?.contentDocument?.querySelector('video');
     const notice = container.querySelector('[data-camera-preview-status]');
+    const permissionLabel = document.querySelector('[data-camera-permission]');
+    const permissionText = {
+      granted: 'Camera permission granted.',
+      denied: 'Camera permission blocked in your browser’s site settings.',
+      prompt: 'Your browser will ask for camera permission when you select Start camera.'
+    }[cameraPermission?.state];
+    if (permissionLabel && permissionText && permissionLabel.textContent !== permissionText) {
+      permissionLabel.textContent = permissionText;
+    }
     const now = performance.now();
-    if (video !== nextVideo) {
+    let nextVideo;
+    try {
+      nextVideo = frame?.contentDocument?.querySelector('video');
+    } catch {
+      // The embedded player may be unavailable during mount or navigation.
+    }
+    if (nextVideo !== video) {
       cancelFrameRequest();
       video = nextVideo;
       stream = undefined;
+      healthySince = undefined;
       lastFrame = now;
+      attempts = 0;
     }
     if (video?.srcObject && video.srcObject !== stream) {
       cancelFrameRequest();
       stream = video.srcObject;
+      healthySince = undefined;
       lastFrame = now;
       lastTime = video.currentTime;
       attempts = 0;
     }
     const track = stream?.getVideoTracks?.()[0];
     const bounds = frame?.getBoundingClientRect();
-    if (!video || track?.readyState !== 'live' || track.muted || document.hidden ||
+    const flowing = document.querySelector('[data-camera-input="flowing"]');
+    if (!video || track?.readyState !== 'live' || track.muted || document.hidden || !flowing ||
         bounds.bottom <= 0 || bounds.top >= window.innerHeight) {
+      cancelFrameRequest();
+      healthySince = undefined;
       lastFrame = now;
       if (notice) notice.hidden = true;
       return;
@@ -65,17 +105,23 @@
     if (video.requestVideoFrameCallback) {
       if (frameRequest === undefined) {
         frameRequest = video.requestVideoFrameCallback(() => {
-          lastFrame = performance.now();
           frameRequest = undefined;
+          if (!video.paused && video.srcObject === stream) progress(performance.now());
         });
       }
-    } else if (video.videoWidth && video.currentTime !== lastTime) {
-      lastFrame = now;
+    } else if (!video.paused && video.srcObject === stream && video.videoWidth && video.currentTime !== lastTime) {
       lastTime = video.currentTime;
+      progress(now);
     }
 
     const stalled = now - lastFrame >= stallMs;
-    if (notice) notice.hidden = !stalled || attempts < maxAttempts;
+    if (notice) {
+      notice.dataset.previewAttempts = attempts;
+      notice.hidden = !stalled;
+      notice.querySelector('span').textContent = attempts < maxAttempts ? 'Recovering the annotated preview…' :
+        'Annotated preview paused while camera frames are still arriving.';
+      notice.querySelector('button').hidden = attempts < maxAttempts;
+    }
     if (stalled && attempts < maxAttempts) resume(++attempts === maxAttempts);
   }, 500);
 })();
