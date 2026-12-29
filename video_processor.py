@@ -73,7 +73,7 @@ class ExamVideoProcessor:
     """
 
     def __init__(self, root, *, consent, minutes=3, cloud=False, model_root=None, institutional=None,
-                 reconnect=False, recover_setup=False):
+                 reconnect=False, recover_setup=False, source_revision=None):
         if consent is not True:
             raise PermissionError("Camera consent is required.")
         if institutional is not None and not cloud:
@@ -81,6 +81,7 @@ class ExamVideoProcessor:
         if institutional is None and (not isinstance(minutes, int) or not 1 <= minutes <= 10):
             raise ValueError("Choose a synthetic examination of 1–10 minutes.")
         self.institutional = institutional
+        self.source_revision = source_revision
         self.storage_pending = False
         self.lock = Lock()
         self.control_lock = Lock()
@@ -120,6 +121,7 @@ class ExamVideoProcessor:
         self.dropped_frames = 0
         self.input_gaps = []
         self.processing_ms = 0
+        self.processing_gaps = []
         self.retry_used = False
         stage = "preparing model files" if cloud else "loading monitoring models"
         if not _browser_capacity.acquire(blocking=False):
@@ -254,13 +256,20 @@ class ExamVideoProcessor:
                         for begin, end in gaps if end > start
                     )
                 self.summary = self.pipeline.finish(self.end_reason, now=now, interrupted=interrupted and not managed)
+                self.summary["source_revision"] = self.source_revision
+                self.summary["frame_gap_basis"] = "decoded_callback" if managed else "processed_frames"
                 if managed:
                     interval = now - self.first_input
+                    processing_gaps = list(self.processing_gaps)
+                    if self.last_frame is not None and now - self.last_frame > REPORT_GAP_SECONDS:
+                        processing_gaps.append(now - self.last_frame)
                     self.summary.update(
                         incoming_frames=self.received_frames,
                         incoming_fps=self.received_frames / interval if interval > 0 else None,
                         dropped_input_frames=self.dropped_frames,
                         average_frame_processing_ms=self.processing_ms / self.processed_frames if self.processed_frames else None,
+                        processing_gap_count=len(processing_gaps),
+                        processing_gap_s=sum(processing_gaps),
                     )
                 self.summary["mysql_status"] = "local" if self.institutional is None else "institutional"
                 self.summary["browser_camera_consent"] = True
@@ -371,6 +380,8 @@ class ExamVideoProcessor:
                 if self.processed_frames >= 3 and self.last_frame - self.first_frame >= 1 else None,
                 "phone_latency_ms": (self.pipeline.phone_detector.total_latency_ms / self.pipeline.phone_detector.completed)
                 if active and self.pipeline.phone_detector.completed else None,
+                "processing_gap_count": len(self.processing_gaps),
+                "processing_gap_s": sum(self.processing_gaps),
             }
 
     def status(self):
@@ -491,7 +502,10 @@ class ExamVideoProcessor:
                                 self.media_ended.clear()
                                 self.camera_retry_until = None
                                 logger.info("Decoded camera frames resumed in the existing trial.")
-                        self.last_frame = time.monotonic()
+                        completed = time.monotonic()
+                        if self.last_frame is not None and completed - self.last_frame > REPORT_GAP_SECONDS:
+                            self.processing_gaps.append(completed - self.last_frame)
+                        self.last_frame = completed
                         if self.first_frame is None:
                             self.first_frame = self.last_frame
                         self.processed_frames += 1

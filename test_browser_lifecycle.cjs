@@ -115,6 +115,14 @@ async function openTrial() {
         await sleep(400);
     }
     await evaluate("document.querySelector('input[type=checkbox]').click()");
+    if (!institutional && process.env.PL_BROWSER_TEST_REDUCED === '1') {
+        await evaluate(`(() => {
+            const checkbox = [...document.querySelectorAll('[data-testid="stCheckbox"]')]
+                .find(el => el.innerText.includes('Lower camera bandwidth'))?.querySelector('input');
+            if (!checkbox) throw Error('Reduced bandwidth control missing');
+            if (!checkbox.checked) checkbox.click();
+        })()`);
+    }
     await click('Start browser examination');
     if (institutional) {
         await until('assigned exam context and pre-frame countdown', () => evaluate(
@@ -384,6 +392,11 @@ async function run() {
     assert.equal(first.tracks.length, 1);
     assert.equal(first.peers.length, 1);
     console.log('Selected ICE path (candidate types and protocol only)', await icePath());
+    if (!institutional && process.env.PL_BROWSER_TEST_REDUCED === '1') {
+        const capture = await videoCounters();
+        assert.ok(capture.width <= 480 && capture.height <= 360, 'reduced capture constraints');
+        console.log(`PASS: reduced camera capture ${capture.width} × ${capture.height}`);
+    }
     if (benchmarkMinutes) {
         const started = Date.now();
         const initial = await videoCounters();
@@ -405,6 +418,9 @@ async function run() {
         const reports = () => fs.readdirSync(profile).filter(name => /^browser_trial_.*\.json$/.test(name));
         await until('one downloaded report', () => reports().length === 1, 10000);
         const report = JSON.parse(fs.readFileSync(path.join(profile, reports()[0]), 'utf8'));
+        assert.ok(Object.hasOwn(report, 'source_revision'));
+        assert.equal(report.frame_gap_basis, 'decoded_callback');
+        assert.ok(Number.isFinite(report.processing_gap_count));
         assert.equal(report.planned_duration_s, benchmarkMinutes * 60);
         assert.equal(report.end_reason, 'Time limit reached');
         assert.equal(report.browser_camera_consent, true);

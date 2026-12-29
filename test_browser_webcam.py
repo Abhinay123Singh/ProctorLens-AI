@@ -197,6 +197,31 @@ class BrowserWebcamTests(unittest.TestCase):
         self.assertEqual(seen, [1, 3])
         self.assertEqual(processor.summary["dropped_input_frames"], 1)
         self.assertEqual(processor.summary["frame_gaps"], 0)
+        self.assertEqual(processor.summary["frame_gap_basis"], "decoded_callback")
+
+    def test_processing_gap_is_reported_separately_from_callback_input(self):
+        processor = self.processor()
+        processor.source_revision = "a" * 40
+        processor.recv(self.frame())
+        with processor.lock, processor.control_lock:
+            processor.last_frame = time.monotonic() - 2
+            processor.first_input = processor.last_input = time.monotonic()
+        completed = Event()
+        original = processor.recv
+
+        def process_frame(frame, **kwargs):
+            result = original(frame, **kwargs)
+            completed.set()
+            return result
+
+        with patch.object(processor, "recv", side_effect=process_frame):
+            processor.offer_frame(self.frame(pts=2))
+            self.assertTrue(completed.wait(3))
+        processor.stop()
+        self.assertEqual(processor.summary["source_revision"], "a" * 40)
+        self.assertEqual(processor.summary["frame_gaps"], 0)
+        self.assertEqual(processor.summary["processing_gap_count"], 1)
+        self.assertGreaterEqual(processor.summary["processing_gap_s"], 2)
 
     def test_input_can_recover_after_twelve_second_gap_without_a_new_exam(self):
         processor = self.processor()

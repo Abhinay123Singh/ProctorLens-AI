@@ -13,6 +13,7 @@
   const maxAttempts = 2;
   const events = new AbortController();
   let video, stream, frameRequest, lastFrame, healthySince, lastTime, attempts = 0;
+  let totalRecoveries = 0;
   let cameraPermission;
 
   Promise.resolve().then(() => navigator.permissions?.query?.({name: 'camera'})).then(permission => {
@@ -31,6 +32,7 @@
   }
 
   function resume(rebind) {
+    totalRecoveries++;
     cancelFrameRequest();
     lastFrame = performance.now();
     healthySince = undefined;
@@ -93,12 +95,14 @@
     const track = stream?.getVideoTracks?.()[0];
     const bounds = frame?.getBoundingClientRect();
     const flowing = document.querySelector('[data-camera-input="flowing"]');
+    const diagnostics = document.querySelector('[data-preview-diagnostics]');
     if (!video || track?.readyState !== 'live' || track.muted || document.hidden || !flowing ||
         bounds.bottom <= 0 || bounds.top >= window.innerHeight) {
       cancelFrameRequest();
       healthySince = undefined;
       lastFrame = now;
       if (notice) notice.hidden = true;
+      if (diagnostics) diagnostics.textContent = `Playback check suspended · ${totalRecoveries} resume attempts`;
       return;
     }
 
@@ -115,6 +119,8 @@
     }
 
     const stalled = now - lastFrame >= stallMs;
+    const playbackState = stalled ? 'Playback stalled' : healthySince === undefined ? 'Playback waiting for frames' : 'Playback progressing';
+    if (diagnostics) diagnostics.textContent = `${playbackState} · ${totalRecoveries} resume attempts`;
     if (notice) {
       notice.dataset.previewAttempts = attempts;
       notice.hidden = !stalled;

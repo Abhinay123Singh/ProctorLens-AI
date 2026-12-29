@@ -130,7 +130,8 @@ def candidate(store, token, person, rows):
             transport = browser_monitor.prepare_camera(cloud=True, long_running=run.minutes > 45)
             with st.spinner("Preparing monitoring models…"):
                 processor = ExamVideoProcessor(ROOT, consent=consent, cloud=True, institutional=run,
-                                               recover_setup=transport.cache is not None)
+                                               recover_setup=transport.cache is not None,
+                                               source_revision=source_revision(ROOT, setting("PL_SOURCE_REVISION")))
         except (ValueError, ModelUnavailable, MonitoringStartupError, TrialBusyError) as error:
             st.error(str(error))
             return
