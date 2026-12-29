@@ -85,12 +85,13 @@ class SessionAnalytics:
         return (self.wall_start + timedelta(seconds=offset)).isoformat(
             timespec="milliseconds") if offset is not None else None
 
-    def frame(self, now):
+    def frame(self, now, *, track_gaps=True):
         self.frames += 1
         if self.last_frame is not None and now-self.last_frame > 1:
-            self.records.append(dict(event="Camera interruption",
-                                     start_s=self.last_frame-self.start,
-                                     duration=now-self.last_frame))
+            if track_gaps:
+                self.records.append(dict(event="Camera interruption",
+                                         start_s=self.last_frame-self.start,
+                                         duration=now-self.last_frame))
             self.gesture = None
         self.last_frame = now
 

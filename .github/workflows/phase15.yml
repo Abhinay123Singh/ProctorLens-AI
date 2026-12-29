@@ -63,6 +63,10 @@ jobs:
             tail -60 "$RUNNER_TEMP/demo-browser.log"
             exit 1
           fi
+          if ! PL_BROWSER_TEST_STARTUP_FAILURES=1 node test_browser_lifecycle.cjs; then
+            tail -60 "$RUNNER_TEMP/demo-browser.log"
+            exit 1
+          fi
       - name: Exercise first-frame recovery with mocked Turnix
         run: |
           export PL_CHROME_PATH="$(command -v google-chrome)" PL_TEST_BROWSER_URL=http://127.0.0.1:8503

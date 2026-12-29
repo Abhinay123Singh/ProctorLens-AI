@@ -128,7 +128,7 @@ st.write(len(config['iceServers']))
         self.assertEqual(post.call_count, 2)
         self.assertNotIn(TOKEN, repr(app.markdown))
 
-    def test_retry_waits_for_tracks_and_uses_fresh_lease_with_an_alternate_route(self):
+    def test_retry_waits_for_tracks_and_reuses_lease_until_refresh_margin(self):
         processor = Mock()
         processor.allow_camera_retry.return_value = True
         cache = turnix.CredentialCache()
@@ -149,7 +149,11 @@ st.write(len(config['iceServers']))
             self.assertFalse(transport.retry_settled(now=transport.idle_since))
             self.assertTrue(transport.retry_settled(now=transport.idle_since + 2))
             post.assert_called_once()
-            cache.discard()
+            lease = cache.lease
+            transport.refresh()
+            self.assertIs(cache.lease, lease)
+            post.assert_called_once()
+            lease.expires_at = 0
             transport.refresh()
         self.assertEqual(transport.config["iceServers"][0]["username"], "fresh-user")
         self.assertEqual(transport.config["iceServers"][0]["urls"], URLS[-1])

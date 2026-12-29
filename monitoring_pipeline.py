@@ -109,7 +109,7 @@ class MonitoringPipeline:
             self.calibration.interrupt()
             self.analytics.resume(now, "interrupted", self.calibration.message)
 
-    def process(self, frame):
+    def process(self, frame, *, track_frame_gaps=True):
         if self.closed or self.analytics is None:
             raise RuntimeError("Monitoring session is inactive.")
         cv2, np, mp = self.cv2, self.np, self.mp
@@ -123,9 +123,10 @@ class MonitoringPipeline:
         scheduled = self.snapshot is not None
         frame_stamp = time.monotonic()
         captured_at = datetime.now(timezone.utc) if consent else None
-        analytics.frame(frame_stamp)
+        analytics.frame(frame_stamp, track_gaps=track_frame_gaps)
         frame = cv2.flip(frame, 1)
-        frame = cv2.resize(frame, (640, 480))
+        if frame.shape[:2] != (480, 640):
+            frame = cv2.resize(frame, (640, 480))
 
         height, width = frame.shape[:2]
 

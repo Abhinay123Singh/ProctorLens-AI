@@ -86,6 +86,7 @@ def json_view(record):
               "examiner", "day", "started_at", "completed_at",
               "status", "minutes", "end_reason", "calibration_status", "calibration_counts",
               "pause_s", "frame_gaps", "frame_gap_s", "average_webcam_fps", "average_phone_latency_ms",
+              "incoming_frames", "incoming_fps", "dropped_input_frames", "average_frame_processing_ms",
               "mysql_status",
               "automatic_evidence_consent", "evidence_count", "monitoring_pauses", "notice")
     event_fields = ("id", "event_id", "event_ids", "event", "family", "time", "start_s", "end_s",
